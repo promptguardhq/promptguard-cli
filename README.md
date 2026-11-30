@@ -500,20 +500,25 @@ to `.gitignore`. Run `promptguard verify` afterwards to confirm the setup.
 
 ### Supported Providers
 
-"Static transform mode" rewrites the SDK base URL in your source (works for every
-provider/language below). "Runtime shim mode" (`promptguard enable --runtime`)
-intercepts SDK calls in-process instead, and is available for a subset of
-providers; the rest use static transform mode.
+"Static transform mode" rewrites the SDK client in your source. "Runtime shim
+mode" (`promptguard enable --runtime`) intercepts SDK calls in-process instead,
+and is available for a subset of providers.
+
+Every provider is detected in all three languages. In the language columns, `Yes`
+means static transform mode rewrites the client. `Manual` means the SDK has no
+option that can carry the proxy's `X-API-Key` header, so the call is left
+untouched and reported for manual routing (shown with `-v`). `Detect only` means
+the call is found and never rewritten.
 
 | Provider | TypeScript | JavaScript | Python | Runtime shim |
 |----------|:---:|:---:|:---:|:---:|
 | OpenAI | Yes | Yes | Yes | Yes |
 | Anthropic | Yes | Yes | Yes | Yes |
-| Cohere | Yes | Yes | Yes | Yes |
-| HuggingFace | Yes | Yes | Yes | Yes |
-| Gemini | Yes | Yes | Yes | Static only |
+| Cohere | Manual | Manual | Manual | Yes |
+| HuggingFace | Manual | Manual | Yes | Yes |
+| Gemini | Detect only | Detect only | Detect only | No |
 | Groq | Yes | Yes | Yes | Static only |
-| AWS Bedrock | Yes | Yes | Yes | SDK auto-instrument |
+| AWS Bedrock | Detect only | Detect only | Detect only | SDK auto-instrument |
 
 ## Environment Variables
 
