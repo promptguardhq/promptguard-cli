@@ -7,15 +7,15 @@ use crate::api::PromptGuardClient;
 use crate::auth::resolve_session;
 use crate::error::{PromptGuardError, Result};
 use crate::output::Output;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fs;
 
-/// Response from the /security/redact endpoint.
+/// What the CLI reads of a /security/redact answer.
 ///
-/// The backend returns `{ original, redacted, piiFound }`.
-#[derive(Debug, Deserialize, Serialize)]
+/// `--json` prints the answer itself, `original` included: the VS Code
+/// extension reads it.
+#[derive(Debug, Deserialize)]
 pub struct RedactResponse {
-    pub original: String,
     pub redacted: String,
     #[serde(default, rename = "piiFound")]
     pub pii_found: Vec<String>,
@@ -24,7 +24,7 @@ pub struct RedactResponse {
 pub struct RedactCommand {
     /// Text to redact
     pub text: Option<String>,
-    /// File path to read and redact
+    /// File path to read and redact, `-` for stdin
     pub file: Option<String>,
     /// Output file path (if not provided, prints to stdout)
     pub output: Option<String>,
@@ -38,7 +38,7 @@ impl RedactCommand {
         let content = if let Some(ref text) = self.text {
             text.clone()
         } else if let Some(ref file_path) = self.file {
-            super::read_file_friendly(file_path)?
+            super::read_input(file_path)?
         } else {
             return Err(PromptGuardError::Custom(
                 "Either --text or --file must be provided".to_string(),
@@ -60,12 +60,15 @@ impl RedactCommand {
             Output::info(&format!("Processing {} characters...", content.len()));
         }
 
-        let response: RedactResponse = client.post(
+        let answer: serde_json::Value = client.post(
             "/security/redact",
             &serde_json::json!({
                 "content": content,
             }),
         )?;
+
+        let response = RedactResponse::deserialize(&answer)
+            .map_err(|e| PromptGuardError::Api(format!("Failed to parse response: {e}")))?;
 
         if let Some(ref output_path) = self.output {
             fs::write(output_path, &response.redacted).map_err(|e| {
@@ -83,12 +86,7 @@ impl RedactCommand {
                     println!("  • {pii_type}");
                 }
             }
-        } else if self.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response).unwrap_or_default()
-            );
-        } else {
+        } else if !self.json {
             println!();
             println!("Redacted Text:");
             println!("─────────────────────────────────────────────────");
@@ -109,6 +107,10 @@ impl RedactCommand {
                     println!("  • {pii_type}");
                 }
             }
+        }
+
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(&answer)?);
         }
 
         Ok(())

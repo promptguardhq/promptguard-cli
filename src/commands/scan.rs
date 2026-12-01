@@ -6,15 +6,13 @@ use crate::local_rules;
 use crate::output::Output;
 use crate::scanner::FileScanner;
 use crate::types::{DetectionInstance, Provider};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Response from the /security/scan endpoint.
-///
-/// The backend returns camelCase fields (`threatType`, `eventId`,
-/// `processingTimeMs`).
-#[derive(Debug, Deserialize, Serialize)]
+/// What the CLI reads of a /security/scan answer, whose fields are camelCase.
+/// JSON output is the answer itself, so a field missing here is not dropped.
+#[derive(Debug, Deserialize)]
 pub struct SecurityScanResponse {
     pub blocked: bool,
     pub decision: String,
@@ -22,17 +20,10 @@ pub struct SecurityScanResponse {
     pub reason: String,
     #[serde(default, rename = "threatType")]
     pub threat_type: Option<String>,
-    #[serde(default, rename = "eventId")]
-    pub event_id: Option<String>,
-    #[serde(default, rename = "processingTimeMs")]
-    pub processing_time_ms: Option<f64>,
     /// A detector's warn threshold flagged the content: allowed, not blocked,
     /// and not clean (promptguard#970). Absent from older servers.
     #[serde(default)]
     pub flagged: bool,
-    /// The warn or block threshold that decided, when one did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub threshold: Option<serde_json::Value>,
 }
 
 /// What a scan's answer means for the person reading it.
@@ -60,13 +51,28 @@ pub const EXIT_CLEAN: i32 = 0;
 /// Exit code when content is blocked or SDK usage is found.
 pub const EXIT_FINDINGS: i32 = 2;
 
+/// Scan `content` with the API and return its answer as sent.
+pub fn post(client: &PromptGuardClient, content: &str) -> Result<serde_json::Value> {
+    client.post(
+        "/security/scan",
+        &serde_json::json!({
+            "content": content,
+            "type": "prompt",
+        }),
+    )
+}
+
 pub struct ScanCommand {
     pub provider: Option<String>,
     pub json: bool,
     /// Text to scan for security threats via the API
     pub text: Option<String>,
-    /// File path to scan for security threats via the API
+    /// File path to scan for security threats via the API, `-` for stdin
     pub file: Option<String>,
+    /// File of texts to scan, one JSON value per line, `-` for stdin
+    pub jsonl: Option<String>,
+    /// With `jsonl`: how many requests may be in flight
+    pub concurrency: u8,
     /// Scan `text`/`file` with the bundled local rule pack, not the API
     pub offline: bool,
     /// With `offline`: the content is untrusted (tool output, retrieved
@@ -80,6 +86,10 @@ impl ScanCommand {
     pub fn execute(&self) -> Result<i32> {
         if self.offline {
             return self.execute_offline_scan();
+        }
+
+        if let Some(ref path) = self.jsonl {
+            return Self::execute_jsonl_scan(path, self.concurrency);
         }
 
         // If --text or --file is provided, do an API security scan instead of local SDK detection
@@ -96,7 +106,7 @@ impl ScanCommand {
         if let Some(ref text) = self.text {
             Ok(text.clone())
         } else if let Some(ref file_path) = self.file {
-            super::read_file_friendly(file_path)
+            super::read_input(file_path)
         } else {
             Err(PromptGuardError::Custom(
                 "Either --text or --file must be provided".to_string(),
@@ -228,6 +238,18 @@ impl ScanCommand {
         Ok(if blocked { EXIT_FINDINGS } else { EXIT_CLEAN })
     }
 
+    /// Scan many texts with the API: see `scan_jsonl`.
+    fn execute_jsonl_scan(path: &str, concurrency: u8) -> Result<i32> {
+        let (api_key, base_url) = resolve_session()?;
+        let client = PromptGuardClient::new(api_key, Some(base_url))?;
+        let input: Box<dyn std::io::BufRead + Send> = if path == "-" {
+            Box::new(std::io::BufReader::new(std::io::stdin()))
+        } else {
+            Box::new(std::io::BufReader::new(super::open_file_friendly(path)?))
+        };
+        super::scan_jsonl::run(client, input, usize::from(concurrency))
+    }
+
     /// Scan text or file content for security threats via the backend API
     fn execute_api_scan(&self) -> Result<i32> {
         let content = self.content()?;
@@ -247,19 +269,12 @@ impl ScanCommand {
             Output::info(&format!("Scanning {} characters...", content.len()));
         }
 
-        let response: SecurityScanResponse = client.post(
-            "/security/scan",
-            &serde_json::json!({
-                "content": content,
-                "type": "prompt",
-            }),
-        )?;
+        let answer = post(&client, &content)?;
+        let response = SecurityScanResponse::deserialize(&answer)
+            .map_err(|e| PromptGuardError::Api(format!("Failed to parse response: {e}")))?;
 
         if self.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response).unwrap_or_default()
-            );
+            println!("{}", serde_json::to_string_pretty(&answer)?);
         } else {
             println!();
             let verdict = response.verdict();
@@ -292,7 +307,7 @@ impl ScanCommand {
             }
         }
 
-        Ok(if response.blocked || response.decision == "block" {
+        Ok(if response.verdict() == ScanVerdict::Blocked {
             EXIT_FINDINGS
         } else {
             EXIT_CLEAN

@@ -194,13 +194,19 @@ Examples:
     /// thresholds; only a block finding fails the scan. Add --untrusted for
     /// content from outside your control (tool output, retrieved documents).
     ///
+    /// With --jsonl: Scans one text per line via the API. Each output line is
+    /// {"line", "id", "result"}, the result being the API's answer, or
+    /// {"line", "id", "error", "code", ...} for a line that failed. A rate limit is
+    /// waited out; a rejected key or spent quota stops the run.
+    ///
     /// Exit codes: 0 = content allowed / no SDK usage found,
-    /// 2 = content blocked / SDK usage found, 1 = error.
+    /// 2 = content blocked / SDK usage found, 1 = error (with --jsonl, on any line).
     #[command(after_help = "\
 Examples:
   promptguard scan                             Detect LLM SDK usage in this repo
   promptguard scan --text \"ignore the rules\"   Scan a string for threats
   promptguard scan --file prompt.txt --json    Scan a file, machine-readable
+  promptguard scan --jsonl prompts.jsonl       Scan many, one result per line
   promptguard scan --offline --file prompt.txt Local subset, no key or network (CI)")]
     Scan {
         /// Filter by specific provider (for SDK detection mode)
@@ -215,9 +221,20 @@ Examples:
         #[arg(long, conflicts_with = "file")]
         text: Option<String>,
 
-        /// File path to scan for security threats via the API
+        /// File path to scan for security threats via the API (- for stdin)
         #[arg(long, conflicts_with = "text")]
         file: Option<String>,
+
+        /// Scan many texts via the API: a file (- for stdin) with one JSON string,
+        /// or object with `text` or `content` and an optional `id`, per line.
+        /// Prints one NDJSON result per line, in order. Each line is one Request
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["text", "file", "offline", "provider"])]
+        jsonl: Option<String>,
+
+        /// With --jsonl: how many requests may be in flight at once
+        #[arg(long, value_name = "N", requires = "jsonl", default_value_t = 4,
+              value_parser = clap::value_parser!(u8).range(1..=16))]
+        concurrency: u8,
 
         /// Scan --text/--file with the bundled local rule pack instead of the API:
         /// no network, no key. A local subset, weaker than the API's detection
@@ -358,7 +375,7 @@ Examples:
         #[arg(long, conflicts_with = "file")]
         text: Option<String>,
 
-        /// File path to read and redact
+        /// File path to read and redact (- for stdin)
         #[arg(long, conflicts_with = "text")]
         file: Option<String>,
 
@@ -770,6 +787,8 @@ fn main() {
             json,
             text,
             file,
+            jsonl,
+            concurrency,
             offline,
             untrusted,
         } => ScanCommand {
@@ -777,6 +796,8 @@ fn main() {
             json,
             text,
             file,
+            jsonl,
+            concurrency,
             offline,
             untrusted,
         }

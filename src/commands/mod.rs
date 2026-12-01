@@ -18,6 +18,7 @@ pub mod redact;
 pub mod redteam;
 pub mod revert;
 pub mod scan;
+pub mod scan_jsonl;
 pub mod status;
 pub mod test;
 pub mod update;
@@ -157,26 +158,49 @@ pub fn run_transform_pipeline(
 /// tail, the fallback interpolates `ErrorKind`'s clean description, never the
 /// error's `Display`, which would re-append the errno.
 pub fn read_file_friendly(file_path: &str) -> crate::error::Result<String> {
-    std::fs::read_to_string(file_path).map_err(|e| {
-        let msg = match e.kind() {
-            std::io::ErrorKind::NotFound => format!("File not found: {file_path}"),
-            std::io::ErrorKind::PermissionDenied => {
-                format!("Permission denied reading file: {file_path}")
-            },
-            // A directory read fails with a platform-dependent errno
-            // (EISDIR → "Is a directory (os error 21)"); the kind is
-            // `IsADirectory` on newer toolchains but `Uncategorized`/`Other`
-            // on older ones, so detect it by inspecting the path instead of
-            // relying on `ErrorKind`.
-            _ if std::path::Path::new(file_path).is_dir() => {
-                format!("Not a file: {file_path} (expected a file, found a directory)")
-            },
-            // Interpolate the ErrorKind's clean description (e.g. "invalid
-            // data"), NOT `{e}`: the latter re-appends "(os error N)".
-            kind => format!("Could not read file '{file_path}': {kind}"),
-        };
-        crate::error::PromptGuardError::Io(std::io::Error::new(e.kind(), msg))
-    })
+    std::fs::read_to_string(file_path).map_err(|e| friendly_io_error(file_path, &e))
+}
+
+/// Open a file, with the same error messages. A directory, which some
+/// platforms open happily, is refused here too.
+pub fn open_file_friendly(file_path: &str) -> crate::error::Result<std::fs::File> {
+    let opened = match std::fs::File::open(file_path) {
+        Ok(_) if std::path::Path::new(file_path).is_dir() => {
+            Err(std::io::ErrorKind::InvalidInput.into())
+        },
+        opened => opened,
+    };
+    opened.map_err(|e| friendly_io_error(file_path, &e))
+}
+
+/// Read the content a `--file` names: a file, or stdin for `-` (a file of that
+/// name is `./-`).
+pub fn read_input(file_path: &str) -> crate::error::Result<String> {
+    if file_path == "-" {
+        return Ok(std::io::read_to_string(std::io::stdin())?);
+    }
+    read_file_friendly(file_path)
+}
+
+fn friendly_io_error(file_path: &str, e: &std::io::Error) -> crate::error::PromptGuardError {
+    let msg = match e.kind() {
+        std::io::ErrorKind::NotFound => format!("File not found: {file_path}"),
+        std::io::ErrorKind::PermissionDenied => {
+            format!("Permission denied reading file: {file_path}")
+        },
+        // A directory read fails with a platform-dependent errno
+        // (EISDIR → "Is a directory (os error 21)"); the kind is
+        // `IsADirectory` on newer toolchains but `Uncategorized`/`Other`
+        // on older ones, so detect it by inspecting the path instead of
+        // relying on `ErrorKind`.
+        _ if std::path::Path::new(file_path).is_dir() => {
+            format!("Not a file: {file_path} (expected a file, found a directory)")
+        },
+        // Interpolate the ErrorKind's clean description (e.g. "invalid
+        // data"), NOT `{e}`: the latter re-appends "(os error N)".
+        kind => format!("Could not read file '{file_path}': {kind}"),
+    };
+    crate::error::PromptGuardError::Io(std::io::Error::new(e.kind(), msg))
 }
 
 /// Return `singular` when `count == 1`, otherwise `plural`.
