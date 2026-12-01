@@ -1117,3 +1117,50 @@ fn a_sign_in_is_not_given_another_project_by_a_local_edit() {
     );
     assert_eq!(cli.credentials()["active_project"], "proj-1");
 }
+
+#[test]
+fn whoami_is_not_authenticated_on_a_key_the_server_refuses() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    *api.self_status.lock().unwrap() = Some(401);
+    let output = cli.run_as(MINTER, &["whoami", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert_eq!(json(&output)["authenticated"], false);
+
+    // One that works and may not ask (no keys:read) is authenticated.
+    *api.self_status.lock().unwrap() = Some(403);
+    let output = cli.run_as(MINTER, &["whoami", "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(json(&output)["authenticated"], true);
+}
+
+#[test]
+fn a_pasted_key_speaks_only_json_and_an_empty_one_is_an_error() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let store = ["login", "--api-key", "-", "--base-url", &api.url, "--json"];
+    assert_eq!(
+        json(&cli.run_with_stdin(&store, MINTER))["status"],
+        "authenticated"
+    );
+    let empty = cli.run_with_stdin(&store, "");
+    assert_eq!(empty.status.code(), Some(1), "{}", text(&empty));
+    json(&empty);
+}
+
+#[test]
+fn projects_select_takes_a_real_project_and_stores_no_environment_key() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let unsigned = cli.run_as(MINTER, &["projects", "select", "proj-1"]);
+    assert_eq!(unsigned.status.code(), Some(1), "{}", text(&unsigned));
+    assert!(cli.credentials().is_null());
+
+    cli.run_with_stdin(&["login", "--api-key", "-", "--base-url", &api.url], SECRET);
+    let unknown = cli.run_as(MINTER, &["projects", "select", "nope"]);
+    assert_eq!(unknown.status.code(), Some(1), "{}", text(&unknown));
+    let real = cli.run_as(MINTER, &["projects", "select", "proj-1"]);
+    assert!(real.status.success(), "{}", text(&real));
+    assert_eq!(cli.credentials()["api_key"], SECRET);
+    assert_eq!(cli.credentials()["active_project"], "proj-1");
+}

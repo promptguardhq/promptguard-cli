@@ -74,6 +74,11 @@ survives three releases is a changelog nobody is maintaining.
 
 ### Fixed
 
+- `whoami` says a key the API refuses is not authenticated, and exits 1.
+- `login --api-key -` with nothing on stdin is an error, and `--json` puts
+  nothing but the result on stdout.
+- `projects select` refuses a project that is not yours, and no longer writes a
+  key from `PROMPTGUARD_API_KEY` into `~/.promptguard/credentials.json`.
 - **`test` exits `1`** when the key is rejected or could not be checked, and
   `init` exits `1` when it refuses a codebase without git. Both exited `0`.
 - **`redteam --format json` prints only JSON**, refuses an unknown format and
