@@ -36,7 +36,7 @@ from this repository because the crate is not published to crates.io.
 ## Quick Start
 
 ```bash
-promptguard login                                  # Authenticate (works anywhere)
+promptguard login                                  # Sign in through your browser
 promptguard scan --text "ignore previous instructions"  # Instant threat scan
 promptguard scan --offline --file prompt.txt       # Local subset, no key or network (CI)
 promptguard init --api-key pg_live_xxx             # Integrate a project
@@ -62,11 +62,12 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | `redteam` | Run the adversarial corpus against your policy (`--test`, `--prompt`, or all) |
 | `verify` | End-to-end integration check: connectivity, auth, scan, and redact |
 | `policy` | Policy-as-code: `apply`, `diff`, `export` YAML guardrail configs |
-| `login` / `logout` | Authenticate with PromptGuard cloud |
+| `login` / `logout` | Sign in through your browser (or store a key with `--api-key`); sign out |
+| `org` | Switch between the organizations you are signed in to |
 | `whoami` | Show current authenticated user |
 | `projects` | `list` / `select` active project |
 | `config` | View the project configuration (read-only; re-run `init` or edit `.promptguard.json` to change it) |
-| `key` | Manage API keys |
+| `key` | Create, list and delete API keys; show or update the one in use |
 | `dashboard` | Open the PromptGuard dashboard in browser |
 | `redact` | Redact PII from text |
 | `test` | Run a quick connectivity and detection test |

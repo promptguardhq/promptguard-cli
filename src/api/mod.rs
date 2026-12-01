@@ -57,13 +57,66 @@ pub struct PromptGuardClient {
     api_key: String,
 }
 
+/// The CLI's HTTP client: bounded connects and requests.
+fn http_client() -> Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| PromptGuardError::Api(format!("Failed to build HTTP client: {e}")))
+}
+
+/// GET a route served at the host root that takes no API key.
+pub fn get_public<T: serde::de::DeserializeOwned>(base_url: &str, path: &str) -> Result<T> {
+    let url = format!("{}{path}", api_root(base_url));
+    public_answer(http_client()?.get(&url))
+}
+
+/// POST to a route served at the host root that takes no API key. Never
+/// retried: an approval code is spent by the first attempt to arrive.
+pub fn post_public<T: serde::de::DeserializeOwned>(
+    base_url: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<T> {
+    let url = format!("{}{path}", api_root(base_url));
+    public_answer(http_client()?.post(&url).json(body))
+}
+
+fn public_answer<T: serde::de::DeserializeOwned>(
+    request: reqwest::blocking::RequestBuilder,
+) -> Result<T> {
+    let response = request
+        .header(
+            "User-Agent",
+            format!("promptguard-cli/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .map_err(|e| PromptGuardError::Api(format!("Request failed: {e}")))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .map_err(|e| PromptGuardError::Api(format!("Reading the response failed: {e}")))?;
+    if status.is_success() {
+        return serde_json::from_str(&text)
+            .map_err(|e| PromptGuardError::Api(format!("Failed to parse response: {e}")));
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(PromptGuardError::Api(format!("API error ({status})")));
+    }
+    match serde_json::from_str::<ErrorResponse>(&text) {
+        Ok(refused) => Err(PromptGuardError::ApiRefused {
+            status: status.to_string(),
+            code: refused.error.code,
+            message: refused.error.message,
+        }),
+        Err(_) => Err(PromptGuardError::Api(format!("API error ({status})"))),
+    }
+}
+
 impl PromptGuardClient {
     pub fn new(api_key: String, base_url: Option<String>) -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-            .map_err(|e| PromptGuardError::Api(format!("Failed to build HTTP client: {e}")))?;
+        let client = http_client()?;
 
         let base_url = base_url.unwrap_or_else(|| "https://api.promptguard.co/api/v1".to_string());
 
@@ -351,6 +404,30 @@ impl PromptGuardClient {
                     .map_err(|e| PromptGuardError::Api(format!("Failed to serialize body: {e}")))?,
             ),
         )
+    }
+
+    /// DELETE, whose success has no body.
+    pub fn delete(&self, endpoint: &str) -> Result<()> {
+        match self.send_raw(
+            &reqwest::Method::DELETE,
+            endpoint,
+            None,
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+        ) {
+            RawResponse::Answered { status, .. } if (200..300).contains(&status) => Ok(()),
+            RawResponse::Answered { status, body } => {
+                let refused = serde_json::from_str::<ErrorResponse>(&body).ok();
+                let message = refused.as_ref().map_or_else(
+                    || format!("API error ({status})"),
+                    |r| r.error.message.clone(),
+                );
+                match status {
+                    401 | 403 => Err(PromptGuardError::Auth(message)),
+                    _ => Err(PromptGuardError::Api(message)),
+                }
+            },
+            RawResponse::NoAnswer(reason) => Err(PromptGuardError::Api(reason)),
+        }
     }
 
     pub fn put<T: serde::de::DeserializeOwned, B: serde::Serialize>(

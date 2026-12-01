@@ -13,6 +13,34 @@ survives three releases is a changelog nobody is maintaining.
 
 ## [Unreleased]
 
+### Changed
+
+- **`promptguard login` signs you in through your browser.** You choose the
+  organization and project on one page and approve; the CLI keeps a credential
+  that can scan and read there, cannot create API keys, lasts as long as a
+  dashboard session and ends when you sign out everywhere. It works for every
+  way of signing in, SSO included. **Breaking:** `login` with no `--api-key` no
+  longer asks for a key; store one with `promptguard login --api-key -`, as
+  before.
+- `promptguard logout` ends the CLI's sign-ins on the server. A key stored with
+  `login --api-key` is forgotten on this machine and stays valid, as before.
+- `promptguard whoami` also shows the organization, project, scopes and expiry
+  of the credential in use, when it may read them (`keys:read`).
+
+### Added
+
+- **`promptguard key create`**: make an API key from the terminal, with its
+  project, scopes, expiry and monthly cap. You approve it in your browser,
+  unless the key in use holds `keys:write`. The key goes to a file (`--out`), an
+  env file (`--env-file`) or another command's stdin (`-- COMMAND`), and is
+  printed only with `--print`.
+- **`promptguard key list`** and **`promptguard key delete`**.
+- **`promptguard org list`** and **`org use`**: switch between the organizations
+  this machine is signed in to.
+- `--no-browser` on `login` and `key create`, for a machine with no browser.
+- Exit codes 3 (an approval was not given) and 4 (an approval is waiting to be
+  collected with `--code`), beside 1 for an error. `--json` reports errors too.
+
 ## [2.6.0] - 2026-11-16
 
 ### Added

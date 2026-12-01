@@ -34,11 +34,61 @@ pub enum CredentialSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalCredentials {
+    /// The credential in use: a CLI sign-in's, or a key that was pasted.
     pub api_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_project: Option<String>,
+    /// The CLI sign-ins this machine holds, one per Organization and server.
+    /// `api_key` is one of theirs, or a pasted key that is none of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignIn>,
+}
+
+/// What `promptguard login` was given, and where it acts: the server's answer,
+/// not this machine's choice (platform ADR-0050).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignIn {
+    pub api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    pub organization: Place,
+    pub project: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+}
+
+impl GlobalCredentials {
+    /// A credential that is not a CLI sign-in: a pasted key.
+    #[must_use]
+    pub fn pasted(api_key: String, base_url: Option<String>) -> Self {
+        Self {
+            api_key,
+            base_url,
+            active_project: None,
+            sign_ins: Vec::new(),
+        }
+    }
+
+    /// The sign-in in use, or None when the credential in use is a pasted key.
+    #[must_use]
+    pub fn active_sign_in(&self) -> Option<&SignIn> {
+        self.sign_ins.iter().find(|s| s.api_key == self.api_key)
+    }
+
+    /// Use `sign_in` from now on.
+    pub fn activate(&mut self, sign_in: &SignIn) {
+        self.api_key.clone_from(&sign_in.api_key);
+        self.base_url.clone_from(&sign_in.base_url);
+        self.active_project = Some(sign_in.project.id.clone());
+    }
 }
 
 /// `~/.promptguard`, which holds the global credentials and the CLI's other
@@ -66,7 +116,8 @@ pub fn load_credentials() -> Result<Option<GlobalCredentials>> {
     Ok(Some(creds))
 }
 
-pub fn save_credentials(creds: &GlobalCredentials) -> Result<()> {
+/// Create `~/.promptguard`, owner-only.
+pub fn ensure_credentials_dir() -> Result<PathBuf> {
     let dir = credentials_dir()?;
     fs::create_dir_all(&dir)?;
 
@@ -76,7 +127,11 @@ pub fn save_credentials(creds: &GlobalCredentials) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
+    Ok(dir)
+}
 
+pub fn save_credentials(creds: &GlobalCredentials) -> Result<()> {
+    let dir = ensure_credentials_dir()?;
     let path = dir.join("credentials.json");
     let content = serde_json::to_string_pretty(creds)
         .map_err(|e| PromptGuardError::Config(format!("Failed to serialize credentials: {e}")))?;
@@ -126,6 +181,18 @@ pub fn resolve_api_key_with_source() -> Result<(String, CredentialSource)> {
     }
 
     Err(PromptGuardError::NoCredentials)
+}
+
+/// What commands use instead of the global credentials, when something comes
+/// before them here.
+pub fn overriding_source() -> Option<&'static str> {
+    match resolve_api_key_with_source() {
+        Ok((_, CredentialSource::Env)) => Some("the PROMPTGUARD_API_KEY environment variable"),
+        Ok((_, CredentialSource::ProjectConfig)) => {
+            Some("the API key in this directory's .promptguard.json")
+        },
+        _ => None,
+    }
 }
 
 /// Resolve base URL with precedence: env var > project-local > global > default

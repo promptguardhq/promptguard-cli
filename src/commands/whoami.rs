@@ -1,5 +1,6 @@
 use crate::api::PromptGuardClient;
 use crate::auth::{load_credentials, resolve_api_key, resolve_session};
+use crate::commands::keys::CallingKey;
 use crate::error::Result;
 use crate::output::Output;
 
@@ -61,6 +62,9 @@ impl WhoamiCommand {
         // Check API connectivity
         let client = PromptGuardClient::new(api_key, Some(base_url.clone()))?;
         let connected = client.health_check().is_ok();
+        // Where it acts, as the server has it. Absent when the key may not ask
+        // (it needs `keys:read`).
+        let calling = connected.then(|| CallingKey::of(&client)).flatten();
 
         if self.json {
             let result = serde_json::json!({
@@ -70,6 +74,15 @@ impl WhoamiCommand {
                 "base_url": base_url,
                 "active_project": active_project,
                 "api_reachable": connected,
+                "organization": calling.as_ref().map(|c| serde_json::json!({
+                    "id": c.organization_id, "name": c.organization_name,
+                })),
+                "project": calling.as_ref().map(|c| serde_json::json!({
+                    "id": c.project_id, "name": c.project_name,
+                })),
+                "scopes": calling.as_ref().map(CallingKey::scopes),
+                "expires_at": calling.as_ref().and_then(|c| c.expires_at.clone()),
+                "created_via": calling.as_ref().and_then(|c| c.created_via.clone()),
             });
             println!(
                 "{}",
@@ -80,6 +93,22 @@ impl WhoamiCommand {
             Output::step(&format!("API Key: {masked_key}"));
             Output::step(&format!("Source: {source}"));
             Output::step(&format!("API: {base_url}"));
+            if let Some(calling) = &calling {
+                Output::step(&format!("Key: {} ({})", calling.name, calling.id));
+                Output::step(&format!(
+                    "Organization: {} ({})",
+                    calling.organization_name.as_deref().unwrap_or("unnamed"),
+                    calling.organization_id
+                ));
+                Output::step(&format!(
+                    "Project: {} ({})",
+                    calling.project_name, calling.project_id
+                ));
+                Output::step(&format!("Scopes: {}", calling.scopes().join(", ")));
+                if let Some(expires_at) = &calling.expires_at {
+                    Output::step(&format!("Until: {expires_at}"));
+                }
+            }
             if let Some(ref proj) = active_project {
                 Output::step(&format!("Active Project: {proj}"));
             }

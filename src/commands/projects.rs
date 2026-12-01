@@ -73,11 +73,8 @@ impl ProjectsCommand {
     }
 
     fn select(&self, project_id: &str) -> Result<()> {
-        let mut creds = load_credentials()?.unwrap_or_else(|| crate::auth::GlobalCredentials {
-            api_key: String::new(),
-            base_url: None,
-            active_project: None,
-        });
+        let mut creds = load_credentials()?
+            .unwrap_or_else(|| crate::auth::GlobalCredentials::pasted(String::new(), None));
 
         // If no API key in global creds, try resolving
         if creds.api_key.is_empty() {
