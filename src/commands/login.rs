@@ -163,7 +163,7 @@ impl LoginCommand {
                     return Ok(());
                 }
 
-                save_credentials(&GlobalCredentials::pasted(api_key, base_url))?;
+                keep_pasted(api_key, base_url)?;
 
                 if self.json {
                     let result = serde_json::json!({
@@ -184,7 +184,7 @@ impl LoginCommand {
             },
         }
 
-        save_credentials(&GlobalCredentials::pasted(api_key, base_url))?;
+        keep_pasted(api_key, base_url)?;
 
         if self.json {
             let result = serde_json::json!({
@@ -233,4 +233,16 @@ fn keep(sign_in: &SignIn) -> Result<()> {
         let _ = super::logout::end(old);
     }
     Ok(())
+}
+
+/// Store a pasted key and use it. The sign-ins stay, for `org use` and for
+/// `logout` to end: forgotten here they would live on with nothing to end them.
+fn keep_pasted(api_key: String, base_url: Option<String>) -> Result<()> {
+    let mut creds = GlobalCredentials::pasted(api_key, base_url);
+    creds.sign_ins = load_credentials()
+        .ok()
+        .flatten()
+        .map(|held| held.sign_ins)
+        .unwrap_or_default();
+    save_credentials(&creds)
 }

@@ -11,7 +11,6 @@ mod pending;
 mod pkce;
 
 use crate::error::{PromptGuardError, Result};
-use crate::output::Output;
 use serde::Deserialize;
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -107,14 +106,12 @@ pub struct Granted {
 }
 
 impl Granted {
-    /// Give the key up: it reached nobody. Best effort, and said by the caller.
+    /// Give the key up: it reached nobody. Whether it is disabled, as the
+    /// server answers the key itself; the refusal of a code says only that.
     pub fn take_back(&self) -> bool {
-        // The refusal is the success: a code presented twice is refused, and
-        // its key disabled.
-        matches!(
-            redeem(&self.base_url, &self.code, &self.verifier),
-            Err(PromptGuardError::ApiRefused { code, .. }) if code == "cli_code_invalid"
-        )
+        let _ = redeem(&self.base_url, &self.code, &self.verifier);
+        crate::api::PromptGuardClient::new(self.key.key.clone(), Some(self.base_url.clone()))
+            .is_ok_and(|client| client.rejects_this_key())
     }
 }
 
@@ -187,7 +184,10 @@ fn by_hand(base_url: &str, dashboard: &str, ask: &Ask, pair: &pkce::Pair) -> Res
         Pending::save(ask.kind, base_url, &pair.verifier)?;
         return Err(PromptGuardError::ApprovalPending(link));
     }
-    let code = Output::input("Code")?;
+    // On stderr, so that `--json` stays the only thing on stdout.
+    eprint!("Code: ");
+    let mut code = String::new();
+    std::io::stdin().read_line(&mut code)?;
     collect_key(base_url, code.trim(), &pair.verifier)
 }
 
@@ -197,7 +197,23 @@ fn collect_key(base_url: &str, code: &str, verifier: &str) -> Result<Granted> {
             "No code was given.".to_string(),
         ));
     }
-    let key = redeem(base_url, code, verifier)?;
+    let key = match redeem(base_url, code, verifier) {
+        Ok(key) => key,
+        // Lost on the way: perhaps before it arrived, and then this is the
+        // first; perhaps after, and then presenting the code again disables
+        // the key whose answer never came.
+        Err(PromptGuardError::Api(lost)) => match redeem(base_url, code, verifier) {
+            Ok(key) => key,
+            Err(PromptGuardError::ApiRefused { code, .. }) if code == "cli_code_invalid" => {
+                return Err(PromptGuardError::Api(format!(
+                    "{lost}. The key was made and its answer lost, so it was disabled. Run the \
+                     command again"
+                )))
+            },
+            Err(e) => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
     Ok(Granted {
         key,
         base_url: base_url.to_string(),

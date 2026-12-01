@@ -406,6 +406,20 @@ impl PromptGuardClient {
         )
     }
 
+    /// Whether the server refuses this key itself (401), as it does one that
+    /// is disabled or deleted. A 403 is a key that works and may not ask.
+    pub fn rejects_this_key(&self) -> bool {
+        matches!(
+            self.send_raw(
+                &reqwest::Method::GET,
+                "/api-keys/self",
+                None,
+                Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            ),
+            RawResponse::Answered { status: 401, .. }
+        )
+    }
+
     /// DELETE, whose success has no body.
     pub fn delete(&self, endpoint: &str) -> Result<()> {
         match self.send_raw(

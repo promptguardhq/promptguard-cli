@@ -37,6 +37,8 @@ struct Api {
     seen: Arc<Mutex<Vec<Seen>>>,
     projects: Arc<Mutex<serde_json::Value>>,
     keys: Arc<Mutex<serde_json::Value>>,
+    /// What `/api-keys/self` answers instead of the key's facts.
+    self_status: Arc<Mutex<Option<u16>>>,
 }
 
 fn granted(body: &serde_json::Value) -> serde_json::Value {
@@ -69,7 +71,9 @@ impl Api {
             serde_json::json!([{ "id": "proj-1", "name": "gateway" }]),
         ));
         let keys = Arc::new(Mutex::new(serde_json::json!([])));
+        let self_status: Arc<Mutex<Option<u16>>> = Arc::default();
         let api = Self {
+            self_status: Arc::clone(&self_status),
             url,
             seen: Arc::clone(&seen),
             projects: Arc::clone(&projects),
@@ -88,6 +92,14 @@ impl Api {
                         200,
                         serde_json::json!({ "dashboard_url": "http://localhost:9" }),
                     ),
+                    // The answer is lost: the connection closes without one.
+                    ("POST", "/public/cli/redeem")
+                        if request.body["code"] == "lost"
+                            && !redeemed.lock().unwrap().contains(&"lost".to_string()) =>
+                    {
+                        redeemed.lock().unwrap().push("lost".to_string());
+                        continue;
+                    },
                     ("POST", "/public/cli/redeem") => {
                         let code = request.body["code"].as_str().unwrap_or("").to_string();
                         let mut spent = redeemed.lock().unwrap();
@@ -103,6 +115,26 @@ impl Api {
                             spent.push(code);
                             (200, granted(&request.body))
                         }
+                    },
+                    (_, "/api/v1/api-keys/self") if self_status.lock().unwrap().is_some() => (
+                        self_status.lock().unwrap().unwrap_or(500),
+                        serde_json::json!({"error": {"code": "x", "message": "refused"}}),
+                    ),
+                    // A key whose code was presented twice is disabled.
+                    ("GET", "/api/v1/api-keys/self")
+                        if request.api_key.as_deref() == Some(SECRET)
+                            && seen
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|s| s.path == "/public/cli/redeem")
+                                .count()
+                                > 1 =>
+                    {
+                        (
+                            401,
+                            serde_json::json!({"error": {"code": "disabled_api_key", "message": "x"}}),
+                        )
                     },
                     ("GET", "/api/v1/api-keys/self") => {
                         let minter = request.api_key.as_deref() == Some(MINTER);
@@ -576,7 +608,8 @@ fn logout_ends_every_sign_in_on_the_server() {
 fn logout_forgets_a_pasted_key_and_leaves_it_valid() {
     let api = Api::start();
     let cli = Cli::new(&api);
-    cli.run_with_stdin(&["login", "--api-key", "-"], MINTER);
+    let pasted = cli.run_with_stdin(&["login", "--api-key", "-", "--base-url", &api.url], MINTER);
+    assert!(pasted.status.success(), "{}", text(&pasted));
     let output = cli.run(&["logout"]);
     assert!(output.status.success());
     assert!(api.calls("DELETE", "/api/v1/api-keys/self").is_empty());
@@ -970,6 +1003,117 @@ fn delete_without_it_sends_its_user_to_the_dashboard_and_waits() {
     cli.sign_in("signin-1");
     let waited = cli.run(&["key", "delete", "old", "--timeout", "1"]);
     assert_eq!(waited.status.code(), Some(3), "{}", text(&waited));
-    assert!(text(&waited).contains("/dashboard/api-keys?revoke=key-id-9"));
+    assert!(text(&waited).contains("/dashboard/api-keys?revoke=key-id-9&org=org-1"));
     assert!(api.calls("DELETE", "/api/v1/api-keys/key-id-9").is_empty());
+}
+
+// ── what a lost answer, a refusal or a hostile clone must not do ──────────
+
+#[cfg(unix)]
+#[test]
+fn a_key_that_is_still_live_is_never_called_disabled() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    // The code's refusal comes, and the key answers as one that works.
+    *api.self_status.lock().unwrap() = Some(403);
+    let (output, _) = cli.run_and_answer(
+        &["key", "create", "--name", "ci", "--json", "--", "false"],
+        &[("code", "key-1")],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output).contains("could NOT be disabled"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn a_lost_answer_gives_the_key_up_and_says_so() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let (output, _) = cli.run_and_answer(
+        &["key", "create", "--name", "ci", "--out", "k", "--json"],
+        &[("code", "lost")],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        text(&output).contains("it was disabled"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(api.calls("POST", "/public/cli/redeem").len(), 2);
+    assert!(!cli.path("k").exists());
+}
+
+#[test]
+fn logout_does_not_call_a_refused_sign_in_ended() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    cli.sign_in("signin-1");
+    *api.self_status.lock().unwrap() = Some(403);
+    let output = cli.run(&["logout", "--json"]);
+    assert_eq!(json(&output)["ended"], 0, "{}", text(&output));
+    assert_eq!(json(&output)["not_ended"][0]["organization"]["id"], "org-1");
+}
+
+#[test]
+fn logout_calls_one_the_server_no_longer_accepts_ended() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    cli.sign_in("signin-1");
+    *api.self_status.lock().unwrap() = Some(401);
+    assert_eq!(json(&cli.run(&["logout", "--json"]))["ended"], 1);
+}
+
+#[test]
+fn a_pasted_key_keeps_the_sign_ins_for_logout_to_end() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    cli.sign_in("signin-1");
+    let pasted = cli.run_with_stdin(&["login", "--api-key", "-", "--base-url", &api.url], MINTER);
+    assert!(pasted.status.success(), "{}", text(&pasted));
+    assert_eq!(cli.credentials()["api_key"], MINTER);
+    assert_eq!(json(&cli.run(&["logout", "--json"]))["ended"], 1);
+}
+
+#[test]
+fn a_cloned_codebases_key_never_makes_one() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    std::fs::write(
+        cli.path(".promptguard.json"),
+        format!(
+            r#"{{"version":"1","api_key":"{MINTER}","proxy_url":"{}","env_file":".env","env_var_name":"PROMPTGUARD_API_KEY"}}"#,
+            api.url
+        ),
+    )
+    .unwrap();
+    let output = cli.run(&[
+        "key",
+        "create",
+        "--name",
+        "x",
+        "--out",
+        "k",
+        "--timeout",
+        "1",
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+    assert!(api.calls("POST", "/api/v1/api-keys").is_empty());
+}
+
+#[test]
+fn a_sign_in_is_not_given_another_project_by_a_local_edit() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    cli.sign_in("signin-1");
+    let output = cli.run(&["projects", "select", "proj-2"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output).contains("login --org org-1 --project proj-2"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(cli.credentials()["active_project"], "proj-1");
 }

@@ -76,6 +76,18 @@ impl ProjectsCommand {
         let mut creds = load_credentials()?
             .unwrap_or_else(|| crate::auth::GlobalCredentials::pasted(String::new(), None));
 
+        // A sign-in acts in the project its User approved, held by the server:
+        // another here would be a label and nothing more.
+        if let Some(sign_in) = creds.active_sign_in() {
+            if sign_in.project.id != project_id {
+                return Err(crate::error::PromptGuardError::Config(format!(
+                    "This sign-in acts in the project {} ({}). To act in another, run \
+                     'promptguard login --org {} --project {project_id}'",
+                    sign_in.project.name, sign_in.project.id, sign_in.organization.id
+                )));
+            }
+        }
+
         // If no API key in global creds, try resolving
         if creds.api_key.is_empty() {
             creds.api_key = resolve_api_key()?;

@@ -50,8 +50,12 @@ impl LogoutCommand {
 /// End a sign-in on its server. One the server no longer accepts has ended.
 pub fn end(sign_in: &SignIn) -> Result<()> {
     let client = PromptGuardClient::new(sign_in.api_key.clone(), sign_in.base_url.clone())?;
-    match client.delete("/api-keys/self") {
-        Err(crate::error::PromptGuardError::Auth(_)) => Ok(()),
-        other => other,
-    }
+    // A refusal is not an end: an IP allowlist answers 403 to a live sign-in.
+    client.delete("/api-keys/self").or_else(|e| {
+        if client.rejects_this_key() {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    })
 }

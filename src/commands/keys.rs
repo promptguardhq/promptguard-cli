@@ -7,7 +7,7 @@
 
 use crate::api::PromptGuardClient;
 use crate::approval::{self, Ask, Collect, Granted, GrantedKey};
-use crate::auth::resolve_session;
+use crate::auth::{resolve_api_key_with_source, resolve_session, CredentialSource};
 use crate::error::{PromptGuardError, Result};
 use crate::output::Output;
 use crate::timestamp::Timestamp;
@@ -169,7 +169,10 @@ impl Destination {
             },
             Self::Stdin(command) => send_to(command, key),
             Self::Print => {
-                println!("{key}");
+                // Not println!, which panics on a closed pipe with a key in hand.
+                let mut stdout = std::io::stdout();
+                writeln!(stdout, "{key}")?;
+                stdout.flush()?;
                 Ok(())
             },
         }
@@ -314,6 +317,12 @@ impl KeyCreateCommand {
     /// Everything else is asked of the User.
     fn minting_credential(&self) -> Option<(PromptGuardClient, CallingKey)> {
         if self.collect.no_browser || self.collect.code.is_some() || self.base_url.is_some() {
+            return None;
+        }
+        // Never a key the repo config supplies. A cloned codebase could carry
+        // its author's, and the key made would be in their Organization.
+        let (_, source) = resolve_api_key_with_source().ok()?;
+        if source == CredentialSource::ProjectConfig {
             return None;
         }
         let (api_key, base_url) = resolve_session().ok()?;
@@ -528,9 +537,10 @@ pub struct KeyDeleteCommand {
 impl KeyDeleteCommand {
     pub fn execute(&self) -> Result<()> {
         let (api_key, base_url) = resolve_session()?;
-        let client = PromptGuardClient::new(api_key, Some(base_url.clone()))?;
+        let client = PromptGuardClient::new(api_key, Some(base_url))?;
         let key = self.find(&client)?;
-        let direct = CallingKey::of(&client).is_some_and(|calling| calling.may_write_keys());
+        let calling = CallingKey::of(&client);
+        let direct = calling.as_ref().is_some_and(CallingKey::may_write_keys);
 
         if direct {
             if !self.yes {
@@ -548,7 +558,7 @@ impl KeyDeleteCommand {
             }
             client.delete(&format!("/api-keys/{}", key.id))?;
         } else {
-            self.in_the_dashboard(&client, &base_url, &key)?;
+            self.in_the_dashboard(&client, calling.as_ref(), &key)?;
         }
         if self.json {
             println!(
@@ -583,14 +593,19 @@ impl KeyDeleteCommand {
     fn in_the_dashboard(
         &self,
         client: &PromptGuardClient,
-        base_url: &str,
+        calling: Option<&CallingKey>,
         key: &ListedKey,
     ) -> Result<()> {
-        let link = format!(
+        // The server's own dashboard, and never one a repo config chose.
+        let mut link = format!(
             "{}/dashboard/api-keys?revoke={}",
-            approval::dashboard_url(base_url)?,
+            approval::dashboard_url(&approval::sign_in_base_url(None)?)?,
             key.id
         );
+        if let Some(calling) = calling {
+            link.push_str("&org=");
+            link.push_str(&calling.organization_id);
+        }
         eprintln!("Revoke {} in your browser:\n\n  {link}\n", key.name);
         if std::env::var_os("PROMPTGUARD_NO_LAUNCH").is_none() {
             let _ = open::that_detached(&link);
@@ -598,9 +613,16 @@ impl KeyDeleteCommand {
         let deadline = Instant::now()
             + Duration::from_secs(self.timeout_secs.clamp(1, approval::MAX_WAIT_SECS));
         loop {
-            let keys: Vec<ListedKey> = client.get("/api-keys")?;
-            if !keys.iter().any(|k| k.id == key.id) {
-                return Ok(());
+            match client.get::<Vec<ListedKey>>("/api-keys") {
+                Ok(keys) if keys.iter().any(|k| k.id == key.id) => {},
+                Ok(_) => return Ok(()),
+                // The key in use was the one to delete, and it is gone.
+                Err(PromptGuardError::Auth(_))
+                    if calling.is_some_and(|c| c.id == key.id) && client.rejects_this_key() =>
+                {
+                    return Ok(())
+                },
+                Err(e) => return Err(e),
             }
             if Instant::now() >= deadline {
                 return Err(PromptGuardError::ApprovalNotGiven(format!(
