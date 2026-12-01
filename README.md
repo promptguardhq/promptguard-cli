@@ -138,10 +138,9 @@ is on stderr, to pass as `--query cursor=...` next time. If a later page fails
 under `--json`, its error body is the last line. Event-stream routes are not
 supported.
 
-`--idempotency-key` makes a POST, PUT or PATCH safe to send again. The API keeps
-the key and the response it gave, errors included, for 24 hours, and answers any
-request to that path with it, whatever its body. Use a new key for each distinct
-request, and none for a response that is a secret, such as a new API key.
+`--idempotency-key` makes a POST, PUT or PATCH safe to send again: for 24 hours
+the API answers the identical request with the response it gave, if that was a
+success. A refusal is not kept. Use a new key for each change you mean to make.
 
 ### Changes that need approval
 
@@ -170,9 +169,8 @@ promptguard policy apply p.yaml --project-id proj_123 --approval apr_123
 approved and sends the change again, exiting `3` if it is declined or expires.
 `--timeout SECONDS` stops sooner and exits `4`, with the approval still open. A
 browser is opened only when stdout is a terminal, the link is HTTPS and
-`--no-browser` is absent. An `--idempotency-key` is not sent beside an approval,
-which is already good for one use. `api --json` reports these as the CLI's JSON
-error, not the API's body.
+`--no-browser` is absent. An `--idempotency-key` is sent again with the change.
+`api --json` reports these as the CLI's JSON error, not the API's body.
 
 ### Many texts at once
 

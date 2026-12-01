@@ -462,10 +462,8 @@ impl PromptGuardClient {
             }
             if let Some(id) = extra.approval {
                 request = request.header("PromptGuard-Approval", id);
-            } else if let Some(key) = extra.idempotency_key {
-                // Not beside an approval: the API replays what it answered a
-                // key for 24 hours, and what it answered was the refusal. An
-                // approval runs its request once by itself.
+            }
+            if let Some(key) = extra.idempotency_key {
                 request = request.header("Idempotency-Key", key);
             }
             let answer = request.send().and_then(|response| {

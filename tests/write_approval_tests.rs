@@ -286,9 +286,7 @@ fn approval_resumes_the_same_request() {
     let sent = &writes(&server)[0];
     assert_eq!(sent.body, BODY);
     assert_eq!(sent.headers["promptguard-approval"], "apr_1");
-    // The API replays what it answered an Idempotency-Key, refusals included;
-    // an approval is already single-use.
-    assert!(!sent.headers.contains_key("idempotency-key"));
+    assert_eq!(sent.headers["idempotency-key"], "k");
 }
 
 #[test]
@@ -347,6 +345,9 @@ fn wait_polls_at_the_servers_pace_then_sends_the_identical_request_once() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].target, sent[1].target);
     assert_eq!(sent[0].body, sent[1].body);
+    for request in &sent {
+        assert_eq!(request.headers["idempotency-key"], "k");
+    }
     assert_eq!(*server.ran.lock().unwrap(), 1);
 }
 

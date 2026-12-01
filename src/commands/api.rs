@@ -71,10 +71,9 @@ pub struct ApiCommand {
     pub paginate: bool,
 
     /// Idempotency-Key header, so a POST, PUT or PATCH can be sent again
-    /// without being done twice. The API keeps the key and the response it
-    /// gave, errors included, for 24 hours and answers any request to that path
-    /// with it: use a new key for every distinct request, and none on a route
-    /// whose response is a secret
+    /// without being done twice. For 24 hours the API answers the identical
+    /// request with the response it gave, if that was a success; a refusal is
+    /// not kept. Use a new key for each change you mean to make
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
 
