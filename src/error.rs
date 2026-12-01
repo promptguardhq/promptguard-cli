@@ -141,6 +141,11 @@ pub enum PromptGuardError {
     #[error("Authentication failed: {0}")]
     Auth(AuthFailure),
 
+    /// The command line was wrong: a mistake clap reports, or one only the
+    /// command can see.
+    #[error("{0}")]
+    Usage(String),
+
     /// A change was asked for with nobody there to confirm it.
     #[error("{0} needs a yes, and there is no terminal to ask. Re-run with --yes to confirm.")]
     ConfirmationRequired(String),
@@ -177,9 +182,20 @@ impl PromptGuardError {
             Self::NoCredentials => "no_credentials",
             Self::InvalidApiKey => "invalid_api_key",
             Self::Auth(_) => "auth",
+            Self::Usage(_) => "usage",
             Self::ConfirmationRequired(_) => "confirmation_required",
             Self::AlreadyReported => "already_reported",
             Self::Custom(_) => "error",
+        }
+    }
+
+    /// Process exit code for this error: 64 (sysexits' `EX_USAGE`) for a usage
+    /// error, else 1. Never 2, which is a command's findings.
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Usage(_) => 64,
+            _ => 1,
         }
     }
 

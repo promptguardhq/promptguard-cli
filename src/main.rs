@@ -685,7 +685,25 @@ enum PolicySubcommand {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // `--help` and `--version` arrive as errors too, to be printed on
+        // stdout with exit code 0.
+        Err(e) if e.use_stderr() => {
+            let json = argv_requests_json(std::env::args_os().skip(1));
+            let usage = error::PromptGuardError::Usage(e.to_string().trim_end().to_string());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&usage.to_json()).unwrap_or_default()
+                );
+            } else {
+                let _ = e.print();
+            }
+            std::process::exit(usage.exit_code());
+        },
+        Err(e) => e.exit(),
+    };
 
     // Initialize output settings based on global flags
     output::Output::init(
@@ -946,7 +964,7 @@ fn main() {
             // old prefix produced doubled "Error: Configuration error: …".
             print_error(&e);
         }
-        std::process::exit(1);
+        std::process::exit(e.exit_code());
     }
 }
 
@@ -976,6 +994,27 @@ fn print_error(error: &error::PromptGuardError) {
     for line in lines {
         eprintln!("{}", output::Output::printable(&line));
     }
+}
+
+/// Whether a command line clap could not parse asks for JSON: `--json`, or
+/// `redteam`'s `--format json`, before any `--` (what follows that belongs to
+/// the server `mcp-proxy` wraps).
+fn argv_requests_json(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    let mut after_format = false;
+    for arg in args {
+        let arg = arg.to_string_lossy();
+        if arg == "--" {
+            return false;
+        }
+        if arg == "--json"
+            || arg.eq_ignore_ascii_case("--format=json")
+            || (after_format && arg.eq_ignore_ascii_case("json"))
+        {
+            return true;
+        }
+        after_format = arg == "--format";
+    }
+    false
 }
 
 /// Whether the parsed command was invoked with a machine-readable output
