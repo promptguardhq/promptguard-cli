@@ -90,7 +90,12 @@ impl Api {
                     ("GET", "/health") => (200, serde_json::json!({"status": "ok"})),
                     ("GET", "/public/cli/config") => (
                         200,
-                        serde_json::json!({ "dashboard_url": "http://localhost:9" }),
+                        serde_json::json!({
+                            "dashboard_url": "http://localhost:9",
+                            // Ten days, not the real limit, so a CLI that
+                            // stated its own number would fail here.
+                            "minting_key_max_seconds": 864_000,
+                        }),
                     ),
                     // The answer is lost: the connection closes without one.
                     ("POST", "/public/cli/redeem")
@@ -1163,4 +1168,100 @@ fn projects_select_takes_a_real_project_and_stores_no_environment_key() {
     assert!(real.status.success(), "{}", text(&real));
     assert_eq!(cli.credentials()["api_key"], SECRET);
     assert_eq!(cli.credentials()["active_project"], "proj-1");
+}
+
+// ── a key that can make keys ends ─────────────────────────────────────────
+
+#[test]
+fn a_key_that_can_make_keys_past_the_servers_limit_is_refused_before_it_is_asked_for() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    for expires in ["never", "11d", "30d"] {
+        for scope in ["keys:write", "manage", "*"] {
+            let args = [
+                "key",
+                "create",
+                "--name",
+                "x",
+                "--out",
+                "k",
+                "--scope",
+                scope,
+                "--expires",
+                expires,
+                "--json",
+                "--timeout",
+                "1",
+            ];
+            // Asked of its User, and made directly with a key that may.
+            for output in [cli.run(&args), cli.run_as(MINTER, &args)] {
+                assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+                let error = json(&output)["error"].as_str().unwrap().to_string();
+                assert!(error.contains("within 10 days"), "{error}");
+            }
+        }
+    }
+    assert!(api.calls("POST", "/api/v1/api-keys").is_empty());
+}
+
+#[test]
+fn a_key_that_can_make_keys_within_it_is_made() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let args = [
+        "key",
+        "create",
+        "--name",
+        "x",
+        "--out",
+        "k",
+        "--scope",
+        "keys:write",
+        "--expires",
+        "10d",
+    ];
+    let output = cli.run_as(MINTER, &args);
+    assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
+fn a_key_that_can_make_keys_takes_the_limit_when_no_expiry_is_named() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let (_, asked) = cli.run_and_answer(
+        &[
+            "key",
+            "create",
+            "--name",
+            "x",
+            "--out",
+            "k",
+            "--scope",
+            "keys:write",
+        ],
+        &[("code", "key-1")],
+    );
+    assert_eq!(asked.query["expires"], "864000");
+}
+
+#[test]
+fn any_other_key_may_still_never_expire() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let output = cli.run_as(
+        MINTER,
+        &[
+            "key",
+            "create",
+            "--name",
+            "x",
+            "--out",
+            "k",
+            "--scope",
+            "scan:write",
+            "--expires",
+            "never",
+        ],
+    );
+    assert!(output.status.success(), "{}", text(&output));
 }

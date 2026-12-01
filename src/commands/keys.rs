@@ -231,6 +231,33 @@ fn send_to(command: &[String], key: &str) -> Result<()> {
     written.map_err(|e| PromptGuardError::Custom(format!("{program} did not read the key: {e}")))
 }
 
+/// Whether a key with these scopes can make keys, in either vocabulary the API
+/// takes (its `makes_keys`, and full access).
+fn makes_keys(scopes: &[String]) -> bool {
+    const EITHER_WAY: [&str; 5] = ["keys:write", "manage", "write", "admin", "*"];
+    scopes
+        .iter()
+        .any(|scope| EITHER_WAY.contains(&scope.as_str()))
+}
+
+/// A limit in seconds, as a person reads it.
+fn days(seconds: u64) -> String {
+    match (seconds % 86_400, seconds / 86_400) {
+        (0, 1) => "1 day".to_string(),
+        (0, days) => format!("{days} days"),
+        _ => format!("{} minutes", seconds / 60),
+    }
+}
+
+/// A limit in seconds, as `--expires` takes it.
+fn expiry_flag(seconds: u64) -> String {
+    if seconds.is_multiple_of(86_400) {
+        format!("{}d", seconds / 86_400)
+    } else {
+        format!("{}m", seconds / 60)
+    }
+}
+
 /// `1h`, `90m`, `7d` as seconds; `never` as None.
 pub fn parse_expiry(raw: &str) -> Result<Option<u64>> {
     if raw == "never" {
@@ -270,7 +297,7 @@ pub struct KeyCreateCommand {
 impl KeyCreateCommand {
     pub fn execute(&self) -> Result<()> {
         self.destination.check()?;
-        let expires = parse_expiry(self.expires.as_deref().unwrap_or(DEFAULT_EXPIRY))?;
+        let asked = parse_expiry(self.expires.as_deref().unwrap_or(DEFAULT_EXPIRY))?;
         let name = match (&self.name, &self.collect.code) {
             (Some(name), _) => name.clone(),
             (None, Some(_)) => String::new(),
@@ -282,14 +309,22 @@ impl KeyCreateCommand {
         };
 
         if let Some((client, calling)) = self.minting_credential() {
+            let (_, base_url) = resolve_session()?;
+            let expires = self.held_to_the_limit(&base_url, asked)?;
             let key = self.mint(&client, &calling, &name, expires)?;
             return self.hand_over(&key, || {
                 client.delete(&format!("/api-keys/{}", key.id)).is_ok()
             });
         }
 
+        let base_url = approval::sign_in_base_url(self.base_url.as_deref())?;
+        let expires = if self.collect.code.is_some() {
+            asked
+        } else {
+            self.held_to_the_limit(&base_url, asked)?
+        };
         let granted = approval::request(
-            &approval::sign_in_base_url(self.base_url.as_deref())?,
+            &base_url,
             &Ask {
                 kind: "key",
                 name,
@@ -303,6 +338,28 @@ impl KeyCreateCommand {
         )?;
         let Granted { key, .. } = &granted;
         self.hand_over(key, || granted.take_back())
+    }
+
+    /// A key that can make keys ends within the server's limit, whichever way it
+    /// is made. The server refuses one a User approves past it; one made with a
+    /// key from the dashboard it cannot tell from any other caller's, so there
+    /// this is what holds it.
+    fn held_to_the_limit(&self, base_url: &str, asked: Option<u64>) -> Result<Option<u64>> {
+        if !makes_keys(&self.wanted_scopes()) {
+            return Ok(asked);
+        }
+        let limit = approval::minting_key_limit(base_url)?;
+        if self.expires.is_none() {
+            return Ok(Some(asked.map_or(limit, |seconds| seconds.min(limit))));
+        }
+        match asked {
+            Some(seconds) if seconds <= limit => Ok(asked),
+            _ => Err(PromptGuardError::Config(format!(
+                "A key that can create other keys must expire within {}. Use --expires {}",
+                days(limit),
+                expiry_flag(limit)
+            ))),
+        }
     }
 
     fn wanted_scopes(&self) -> Vec<String> {

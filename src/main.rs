@@ -775,7 +775,7 @@ the same destination).
 Examples:
   promptguard key create --name batch --expires 1h --scope scan:write --out batch.key
   promptguard key create --name web --env-file .env
-  promptguard key create --name ci --expires 90d --scope keys:write --scope scan:write \\
+  promptguard key create --name ci --expires 30d --scope keys:write --scope scan:write \\
     -- gh secret set PROMPTGUARD_API_KEY")]
     Create {
         /// The key's name
@@ -795,7 +795,9 @@ Examples:
         #[arg(long = "scope")]
         scopes: Vec<String>,
 
-        /// When it stops working: 90m, 1h, 7d or never (default: 30d)
+        /// When it stops working: 90m, 1h, 7d or never (default: 30d). A key
+        /// that can create keys (keys:write) must expire, within a limit the
+        /// server sets
         #[arg(long)]
         expires: Option<String>,
 

@@ -20,6 +20,7 @@ survives three releases is a changelog nobody is maintaining.
   unless the key in use holds `keys:write`. The key goes to a file (`--out`), an
   env file (`--env-file`) or another command's stdin (`-- COMMAND`), and is
   printed only with `--print`.
+  A key that can create keys (`keys:write`) must expire, within 30 days.
 - **`promptguard key list`** and **`promptguard key delete`**.
 - **`promptguard org list`** and **`org use`**: switch between the organizations
   this machine is signed in to.
