@@ -171,6 +171,11 @@ impl Output {
             .collect()
     }
 
+    /// `s` with no control characters at all: one line of a server's text.
+    pub fn plain(s: &str) -> String {
+        s.chars().filter(|c| !c.is_control()).collect()
+    }
+
     /// Ask whether to make a change, and return the answer.
     ///
     /// With no terminal on stdin (piped, redirected or closed: CI, an agent,

@@ -88,6 +88,20 @@ impl From<ApiRefusal> for AuthFailure {
     }
 }
 
+/// A write the server holds until its User approves it (platform ADR-0051).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalAsk {
+    pub message: String,
+    /// What to send the same request again with.
+    pub id: Option<String>,
+    /// Where the User answers. From the server: shown, and opened only once
+    /// checked.
+    pub url: Option<String>,
+    pub expires_at: Option<String>,
+    /// The refusal itself, when this is one.
+    pub refusal: Option<ApiRefusal>,
+}
+
 // NOTE ON MESSAGE STYLE: the top-level handler in `main` prints the raw
 // `Display` of these errors WITHOUT an extra "Error: " prefix (dropping it
 // avoids doubled prefixes like "Error: Configuration error: …"). Each
@@ -168,6 +182,11 @@ pub enum PromptGuardError {
     )]
     ApprovalPending(String),
 
+    /// The server wants its User's approval before it runs this write. Exit
+    /// code 4: nothing failed, and the same request can be sent again.
+    #[error("{}", .0.message)]
+    ApprovalRequired(Box<ApprovalAsk>),
+
     // Sentinel: the command has ALREADY rendered a fully-formatted, actionable
     // error to the user. The top-level handler exits non-zero WITHOUT printing
     // anything further, so the message is not shown twice. Its Display is never
@@ -204,6 +223,7 @@ impl PromptGuardError {
             Self::ConfirmationRequired(_) => "confirmation_required",
             Self::ApprovalNotGiven(_) => "approval_not_given",
             Self::ApprovalPending(_) => "approval_pending",
+            Self::ApprovalRequired(_) => "approval_required",
             Self::AlreadyReported => "already_reported",
             Self::Custom(_) => "error",
         }
@@ -217,7 +237,7 @@ impl PromptGuardError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::ApprovalNotGiven(_) => 3,
-            Self::ApprovalPending(_) => 4,
+            Self::ApprovalPending(_) | Self::ApprovalRequired(_) => 4,
             Self::Usage(_) => 64,
             _ => 1,
         }
@@ -231,13 +251,15 @@ impl PromptGuardError {
             | Self::RateLimited(refusal)
             | Self::QuotaExceeded(refusal) => Some(refusal),
             Self::Auth(failure) => failure.refusal.as_deref(),
+            Self::ApprovalRequired(ask) => ask.refusal.as_ref(),
             _ => None,
         }
     }
 
     /// The `--json` error object: `error` and `code` always, and beside them
     /// whatever the API said (`api_code`, `status`, `param`, `doc_url`,
-    /// `request_id`, `retry_after`).
+    /// `request_id`, `retry_after`), and where a held write is approved
+    /// (`approval_id`, `approval_url`, `expires_at`).
     #[must_use]
     pub fn to_json(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut object = serde_json::Map::new();
@@ -245,6 +267,17 @@ impl PromptGuardError {
         object.insert("code".to_string(), self.code().into());
         if let Some(refusal) = self.refusal() {
             refusal.add_to(&mut object);
+        }
+        if let Self::ApprovalRequired(ask) = self {
+            for (name, value) in [
+                ("approval_id", &ask.id),
+                ("approval_url", &ask.url),
+                ("expires_at", &ask.expires_at),
+            ] {
+                if let Some(value) = value {
+                    object.insert(name.to_string(), value.clone().into());
+                }
+            }
         }
         object
     }
