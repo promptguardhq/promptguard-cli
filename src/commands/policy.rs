@@ -7,6 +7,7 @@
 use super::scan::{EXIT_CLEAN, EXIT_FINDINGS};
 use crate::api::PromptGuardClient;
 use crate::error::{PromptGuardError, Result};
+use crate::write_approval::WriteApproval;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -38,8 +39,15 @@ const VALID_LEVELS: &[&str] = &["strict", "moderate", "permissive"];
 const VALID_PII_MODES: &[&str] = &["redact", "mask", "block", "tokenize"];
 
 pub enum PolicyAction {
-    Apply { file: String, dry_run: bool },
-    Diff { file: String, exit_code: bool },
+    Apply {
+        file: String,
+        dry_run: bool,
+        approval: WriteApproval,
+    },
+    Diff {
+        file: String,
+        exit_code: bool,
+    },
     Export,
 }
 
@@ -110,8 +118,12 @@ impl PolicyCommand {
             .map_err(|e| PromptGuardError::Config(format!("Failed to create client: {e}")))?;
 
         match self.action {
-            PolicyAction::Apply { ref file, dry_run } => {
-                self.apply(&client, file, dry_run)?;
+            PolicyAction::Apply {
+                ref file,
+                dry_run,
+                ref approval,
+            } => {
+                self.apply(&client, file, dry_run, approval)?;
                 Ok(EXIT_CLEAN)
             },
             PolicyAction::Diff {
@@ -302,7 +314,13 @@ impl PolicyCommand {
         Ok(())
     }
 
-    fn apply(&self, client: &PromptGuardClient, file: &str, dry_run: bool) -> Result<()> {
+    fn apply(
+        &self,
+        client: &PromptGuardClient,
+        file: &str,
+        dry_run: bool,
+        approval: &WriteApproval,
+    ) -> Result<()> {
         self.say(&format!("📋 Loading policy from {file}...\n"));
 
         let desired = Self::load_yaml(file)?;
@@ -333,12 +351,12 @@ impl PolicyCommand {
         }
 
         let endpoint = self.endpoint()?;
-        let _: serde_json::Value = client.put(
-            &endpoint,
-            &GuardrailsUpdateRequest {
-                guardrails: desired,
-            },
-        )?;
+        let body = serde_json::to_value(GuardrailsUpdateRequest {
+            guardrails: desired,
+        })?;
+        approval.run(client, |id| {
+            client.write(&reqwest::Method::PUT, &endpoint, Some(&body), id)
+        })?;
 
         self.say("✅ Policy applied successfully.");
         self.print_applied(true, dry_run, &changes)

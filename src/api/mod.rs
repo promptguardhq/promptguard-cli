@@ -1,4 +1,5 @@
-use crate::error::{ApiRefusal, AuthFailure, PromptGuardError, Result};
+use crate::error::{ApiRefusal, ApprovalAsk, AuthFailure, PromptGuardError, Result};
+use crate::output::Output;
 use reqwest::blocking::Client;
 use std::thread;
 use std::time::Duration;
@@ -75,6 +76,14 @@ impl ApiUrl {
     }
 }
 
+/// Headers a request carries beyond the key.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extra<'a> {
+    pub idempotency_key: Option<&'a str>,
+    /// The approval a held write is sent again under.
+    pub approval: Option<&'a str>,
+}
+
 /// An answer, whatever its status.
 #[derive(Debug)]
 pub struct ApiResponse {
@@ -84,6 +93,17 @@ pub struct ApiResponse {
 }
 
 impl ApiResponse {
+    /// Seconds the API asks to be left alone for.
+    pub fn retry_after(&self) -> Option<u64> {
+        self.headers
+            .get("retry-after")?
+            .to_str()
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     /// This answer read as an error.
     pub fn refusal(&self) -> PromptGuardError {
         parse_refusal(
@@ -159,6 +179,22 @@ fn parse_refusal(
         api_code,
     };
 
+    // A key the server accepts, on a write it holds for approval: not `Auth`.
+    if status == reqwest::StatusCode::FORBIDDEN {
+        match refusal.api_code.as_deref() {
+            Some("approval_required") => {
+                return PromptGuardError::ApprovalRequired(Box::new(ApprovalAsk {
+                    message: refusal.message.clone(),
+                    id: text("approval_id").filter(|id| crate::write_approval::is_id(id)),
+                    url: text("approval_url").map(|url| Output::plain(&url)),
+                    expires_at: text("expires_at").map(|at| Output::plain(&at)),
+                    refusal: Some(refusal),
+                }))
+            },
+            Some("approval_invalid") => return PromptGuardError::ApiRefused(Box::new(refusal)),
+            _ => {},
+        }
+    }
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         let mut failure = AuthFailure::from(refusal);
         if message.is_none() {
@@ -412,7 +448,7 @@ impl PromptGuardClient {
         method: &reqwest::Method,
         url: &ApiUrl,
         body: Option<&[u8]>,
-        idempotency_key: Option<&str>,
+        extra: Extra<'_>,
         timeout: Duration,
     ) -> Result<ApiResponse> {
         let idempotent = *method == reqwest::Method::GET;
@@ -424,7 +460,10 @@ impl PromptGuardClient {
                     .header("Content-Type", "application/json")
                     .body(body.to_vec());
             }
-            if let Some(key) = idempotency_key {
+            if let Some(id) = extra.approval {
+                request = request.header("PromptGuard-Approval", id);
+            }
+            if let Some(key) = extra.idempotency_key {
                 request = request.header("Idempotency-Key", key);
             }
             let answer = request.send().and_then(|response| {
@@ -668,7 +707,7 @@ impl PromptGuardClient {
             &reqwest::Method::DELETE,
             &self.resolve(endpoint, &[])?,
             None,
-            None,
+            Extra::default(),
             Duration::from_secs(REQUEST_TIMEOUT_SECS),
         )?;
         if answer.status.is_success() {
@@ -677,18 +716,34 @@ impl PromptGuardClient {
         Err(answer.refusal())
     }
 
-    pub fn put<T: serde::de::DeserializeOwned, B: serde::Serialize>(
+    /// GET, keeping the answer's headers.
+    pub fn read(&self, endpoint: &str) -> Result<ApiResponse> {
+        self.write(&reqwest::Method::GET, endpoint, None, None)
+    }
+
+    /// Send `body` as JSON, under an approval when there is one, keeping the
+    /// answer as it came.
+    pub fn write(
         &self,
+        method: &reqwest::Method,
         endpoint: &str,
-        body: &B,
-    ) -> Result<T> {
-        self.request(
-            &reqwest::Method::PUT,
-            endpoint,
-            Some(
-                serde_json::to_value(body)
-                    .map_err(|e| PromptGuardError::Api(format!("Failed to serialize body: {e}")))?,
-            ),
-        )
+        body: Option<&serde_json::Value>,
+        approval: Option<&str>,
+    ) -> Result<ApiResponse> {
+        let body = body.map(serde_json::to_vec).transpose()?;
+        let answer = self.exchange(
+            method,
+            &self.resolve(endpoint, &[])?,
+            body.as_deref(),
+            Extra {
+                approval,
+                ..Extra::default()
+            },
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+        )?;
+        if answer.status.is_success() {
+            return Ok(answer);
+        }
+        Err(answer.refusal())
     }
 }

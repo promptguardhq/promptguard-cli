@@ -26,15 +26,17 @@ mod text;
 mod timestamp;
 mod transformer;
 mod types;
+mod write_approval;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    ApiCommand, ApplyCommand, ConfigCommand, DashboardCommand, Destination, DisableCommand,
-    DoctorCommand, EnableCommand, FailMode, InitCommand, KeyAction, KeyCommand, KeyCreateCommand,
-    KeyDeleteCommand, KeyListCommand, LoginCommand, LogoutCommand, McpClient, McpCommand,
-    McpInstallCommand, McpProxyCommand, OrgAction, OrgCommand, PolicyAction, PolicyCommand,
-    ProjectsAction, ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand, RevertCommand,
-    ScanCommand, StatusCommand, TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
+    ApiCommand, ApplyCommand, ApprovalsAction, ApprovalsCommand, ConfigCommand, DashboardCommand,
+    Destination, DisableCommand, DoctorCommand, EnableCommand, FailMode, InitCommand, KeyAction,
+    KeyCommand, KeyCreateCommand, KeyDeleteCommand, KeyListCommand, LoginCommand, LogoutCommand,
+    McpClient, McpCommand, McpInstallCommand, McpProxyCommand, OrgAction, OrgCommand, PolicyAction,
+    PolicyCommand, ProjectsAction, ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand,
+    RevertCommand, ScanCommand, StatusCommand, TestCommand, UpdateCommand, VerifyCommand,
+    WhoamiCommand,
 };
 
 /// Grouped command reference + examples for the top-level `--help`.
@@ -80,6 +82,7 @@ Commands:
     policy     Manage guardrail policies as YAML (policy-as-code)
 
   Other
+    approvals  Check or cancel a change waiting for your approval
     api        Call any PromptGuard API route with your stored credentials
     mcp        Start an MCP server, or add it to your AI clients (mcp install)
     mcp-proxy  Wrap an MCP server and check every tool call it receives
@@ -646,14 +649,34 @@ Examples:
         json: bool,
     },
 
+    /// Check or cancel a change waiting for your approval
+    ///
+    /// A risky change made with a CLI sign-in is refused until you approve it
+    /// in the dashboard. Only you can approve it there; nothing here can.
+    #[command(after_help = "\
+Examples:
+  promptguard approvals get apr_123 --json
+  promptguard approvals cancel apr_123")]
+    Approvals {
+        #[command(subcommand)]
+        action: ApprovalsSubcommand,
+
+        /// Output results as JSON (for scripting)
+        #[arg(long, global = true)]
+        json: bool,
+    },
+
     /// Call any PromptGuard API route with your stored credentials
     ///
     /// For a route with no command of its own. The response body is printed to
     /// stdout unmodified. The key is sent only to the API base the other
     /// commands use; a full URL is refused.
     ///
+    /// A write the server holds for your approval exits 4 with a link; approve
+    /// it, then run the same command with --approval ID, or use --wait.
+    ///
     /// Exit codes: 0 = the API answered 2xx, 1 = an HTTP or network error,
-    /// 64 = the command line is wrong.
+    /// 3 = not approved, 4 = approval needed, 64 = the command line is wrong.
     #[command(after_help = "\
 Examples:
   promptguard api GET /usage/stats
@@ -896,6 +919,23 @@ enum ProjectsSubcommand {
     },
 }
 
+#[derive(Subcommand)]
+enum ApprovalsSubcommand {
+    /// Show an approval: pending, approved, declined, cancelled, used or expired
+    Get {
+        /// The approval's id, from the refusal
+        #[arg(value_parser = write_approval::parse_id)]
+        id: String,
+    },
+
+    /// Cancel a request for approval
+    Cancel {
+        /// The approval's id, from the refusal
+        #[arg(value_parser = write_approval::parse_id)]
+        id: String,
+    },
+}
+
 #[allow(clippy::doc_markdown)]
 #[derive(Subcommand)]
 enum PolicySubcommand {
@@ -907,6 +947,9 @@ enum PolicySubcommand {
         /// Preview changes without applying
         #[arg(long)]
         dry_run: bool,
+
+        #[command(flatten)]
+        approval: write_approval::WriteApproval,
     },
 
     /// Show differences between a YAML file and the live config
@@ -962,6 +1005,16 @@ fn main() {
     // we emit JSON instead of a human line so `--json` consumers always get
     // parseable output on stdout (see the error handler below).
     let json_mode = command_requested_json(&command);
+
+    // Whether it can be run again under an approval.
+    let takes_approval = matches!(
+        &command,
+        Commands::Api(_)
+            | Commands::Policy {
+                action: PolicySubcommand::Apply { .. },
+                ..
+            }
+    );
 
     let result = match command {
         Commands::Init {
@@ -1134,8 +1187,14 @@ fn main() {
         } => match project_id {
             Some(project_id) => {
                 let policy_action = match action {
-                    PolicySubcommand::Apply { file, dry_run } => {
-                        PolicyAction::Apply { file, dry_run }
+                    PolicySubcommand::Apply {
+                        file,
+                        dry_run,
+                        approval,
+                    } => PolicyAction::Apply {
+                        file,
+                        dry_run,
+                        approval,
                     },
                     PolicySubcommand::Diff { file, exit_code } => {
                         PolicyAction::Diff { file, exit_code }
@@ -1250,6 +1309,14 @@ fn main() {
             .execute()
         },
 
+        Commands::Approvals { action, json } => {
+            let (action, id) = match action {
+                ApprovalsSubcommand::Get { id } => (ApprovalsAction::Get, id),
+                ApprovalsSubcommand::Cancel { id } => (ApprovalsAction::Cancel, id),
+            };
+            ApprovalsCommand { action, id, json }.execute()
+        },
+
         Commands::Api(command) => command.execute(),
 
         Commands::Dashboard { json } => DashboardCommand { json }.execute(),
@@ -1276,6 +1343,9 @@ fn main() {
             // own descriptive prefix (e.g. "Configuration error: …"), so the
             // old prefix produced doubled "Error: Configuration error: …".
             print_error(&e);
+            if let error::PromptGuardError::ApprovalRequired(ask) = &e {
+                print_approval(ask, takes_approval);
+            }
         }
         std::process::exit(e.exit_code());
     }
@@ -1307,6 +1377,39 @@ fn print_error(error: &error::PromptGuardError) {
     for line in lines {
         eprintln!("{}", output::Output::printable(&line));
     }
+}
+
+/// Where to approve a held write, and the command that then runs it.
+fn print_approval(ask: &error::ApprovalAsk, takes_approval: bool) {
+    if let Some(url) = &ask.url {
+        eprintln!("Approve: {url}");
+    }
+    if let Some(at) = &ask.expires_at {
+        eprintln!("Expires: {at}");
+    }
+    let Some(id) = &ask.id else { return };
+    if !takes_approval {
+        eprintln!(
+            "This command cannot resume. Once approved, send the change with 'promptguard api' \
+             and --approval {id}."
+        );
+        return;
+    }
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let on_stdin = args
+        .windows(2)
+        .any(|pair| matches!(pair[0].as_str(), "--data" | "--api-key") && pair[1] == "-");
+    let again = if on_stdin {
+        " (with the same input on stdin)"
+    } else {
+        ""
+    };
+    let resume = write_approval::resume_command(args.into_iter(), id);
+    eprintln!("Once approved, run{again}:");
+    eprintln!("  {}", output::Output::printable(&resume));
 }
 
 /// Whether a command line clap could not parse asks for JSON: `--json`, or
@@ -1347,6 +1450,7 @@ fn command_requested_json(command: &Commands) -> bool {
         | Commands::Org { json, .. }
         | Commands::Projects { json, .. }
         | Commands::Policy { json, .. }
+        | Commands::Approvals { json, .. }
         | Commands::Dashboard { json, .. }
         | Commands::Key {
             action:

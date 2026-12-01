@@ -6,9 +6,10 @@
 //! and [`PromptGuardClient::resolve`] refuses one that names anything outside
 //! it.
 
-use crate::api::{ApiResponse, ApiUrl, PromptGuardClient};
+use crate::api::{ApiResponse, ApiUrl, Extra, PromptGuardClient};
 use crate::auth::resolve_session;
 use crate::error::{PromptGuardError, Result};
+use crate::write_approval::WriteApproval;
 use std::io::{Read, Write};
 use std::time::Duration;
 
@@ -70,12 +71,14 @@ pub struct ApiCommand {
     pub paginate: bool,
 
     /// Idempotency-Key header, so a POST, PUT or PATCH can be sent again
-    /// without being done twice. The API keeps the key and the response it
-    /// gave, errors included, for 24 hours and answers any request to that path
-    /// with it: use a new key for every distinct request, and none on a route
-    /// whose response is a secret
+    /// without being done twice. For 24 hours the API answers the identical
+    /// request with the response it gave, if that was a success; a refusal is
+    /// not kept. Use a new key for each change you mean to make
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
+
+    #[command(flatten)]
+    pub approval: WriteApproval,
 
     /// Print the response status and headers before the body
     #[arg(short, long)]
@@ -97,7 +100,16 @@ impl ApiCommand {
         if self.paginate {
             return self.print_pages(&client, url);
         }
-        let response = self.send(&client, &url, body.as_deref())?;
+        let response = self.approval.run(&client, |id| {
+            let response = self.send(&client, &url, body.as_deref(), id)?;
+            if response.status == reqwest::StatusCode::FORBIDDEN {
+                let refusal = response.refusal();
+                if is_about_approval(&refusal) {
+                    return Err(refusal);
+                }
+            }
+            Ok(response)
+        })?;
         if self.include {
             print_head(&response);
         }
@@ -111,6 +123,12 @@ impl ApiCommand {
         if self.paginate && self.method != ApiMethod::Get {
             return Err(PromptGuardError::Usage(
                 "--paginate reads pages, so it goes with GET".to_string(),
+            ));
+        }
+        if self.method == ApiMethod::Get && self.approval.is_given() {
+            return Err(PromptGuardError::Usage(
+                "--approval and --wait go with a request that changes something, not GET"
+                    .to_string(),
             ));
         }
         if self.idempotency_key.is_some()
@@ -149,12 +167,16 @@ impl ApiCommand {
         client: &PromptGuardClient,
         url: &ApiUrl,
         body: Option<&[u8]>,
+        approval: Option<&str>,
     ) -> Result<ApiResponse> {
         client.exchange(
             &self.method.http(),
             url,
             body,
-            self.idempotency_key.as_deref(),
+            Extra {
+                idempotency_key: self.idempotency_key.as_deref(),
+                approval,
+            },
             TIMEOUT,
         )
     }
@@ -221,7 +243,7 @@ impl ApiCommand {
     fn page(&self, client: &PromptGuardClient, url: &ApiUrl) -> Result<Page> {
         let mut attempt = 0;
         let response = loop {
-            let response = self.send(client, url, None)?;
+            let response = self.send(client, url, None, None)?;
             if response.status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 && attempt < crate::api::MAX_RATE_LIMIT_RETRIES
             {
@@ -277,6 +299,13 @@ impl Page {
             has_more,
         })
     }
+}
+
+/// Whether a refusal is one the approval flow answers, so it is reported the
+/// same way by every command rather than as this one reports an HTTP error.
+fn is_about_approval(error: &PromptGuardError) -> bool {
+    matches!(error, PromptGuardError::ApprovalRequired(_))
+        || error.refusal().and_then(|r| r.api_code.as_deref()) == Some("approval_invalid")
 }
 
 fn print_head(response: &ApiResponse) {

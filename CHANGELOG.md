@@ -27,6 +27,13 @@ survives three releases is a changelog nobody is maintaining.
 - `--no-browser` on `login` and `key create`, for a machine with no browser.
 - Exit codes 3 (an approval was not given) and 4 (an approval is waiting to be
   collected with `--code`), beside 1 for an error. `--json` reports errors too.
+- **A change the server holds for approval** (a risky write by a CLI sign-in) is
+  exit code `4` with code `approval_required` and the `approval_id`,
+  `approval_url` and `expires_at`, not an authentication error. `api` and
+  `policy apply` take `--approval ID` to send it again once approved, and
+  `--wait` (`--timeout`, `--no-browser`) to wait for the answer. Declined or
+  expired is exit `3`.
+- **`promptguard approvals get`** and **`approvals cancel`**.
 - **`promptguard api METHOD PATH`** calls any API route with your stored
   credentials: `--query`, `--data` (JSON, `@file` or `-`), `--paginate`,
   `--idempotency-key` and `--include`. PATH is relative to the API base and a
