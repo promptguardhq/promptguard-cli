@@ -37,6 +37,8 @@ struct Api {
     seen: Arc<Mutex<Vec<Seen>>>,
     projects: Arc<Mutex<serde_json::Value>>,
     keys: Arc<Mutex<serde_json::Value>>,
+    /// When the calling key expires, as `/api-keys/self` says.
+    expires_at: Arc<Mutex<Option<String>>>,
     /// What `/api-keys/self` answers instead of the key's facts.
     self_status: Arc<Mutex<Option<u16>>>,
 }
@@ -72,7 +74,9 @@ impl Api {
         ));
         let keys = Arc::new(Mutex::new(serde_json::json!([])));
         let self_status: Arc<Mutex<Option<u16>>> = Arc::default();
+        let expires_at: Arc<Mutex<Option<String>>> = Arc::default();
         let api = Self {
+            expires_at: Arc::clone(&expires_at),
             self_status: Arc::clone(&self_status),
             url,
             seen: Arc::clone(&seen),
@@ -151,7 +155,7 @@ impl Api {
                                 "organization_id": "org-1", "organization_name": "Acme",
                                 "grants": [{"group": "keys",
                                             "level": if minter { "write" } else { "read" }}],
-                                "expires_at": null, "created_via": null,
+                                "expires_at": *expires_at.lock().unwrap(), "created_via": null,
                             }),
                         )
                     },
@@ -1264,4 +1268,36 @@ fn any_other_key_may_still_never_expire() {
         ],
     );
     assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
+fn a_key_made_with_one_that_expires_ends_before_it_by_default() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    let now = std::time::SystemTime::now();
+    let at = time::OffsetDateTime::from(now + Duration::from_secs(2 * 86_400));
+    let ends = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    );
+    *api.expires_at.lock().unwrap() = Some(ends.clone());
+    for (scope, out) in [("scan:write", "a"), ("keys:write", "b")] {
+        let output = cli.run_as(
+            MINTER,
+            &[
+                "key", "create", "--name", "x", "--out", out, "--scope", scope,
+            ],
+        );
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    for made in api.calls("POST", "/api/v1/api-keys") {
+        let expires_at = made.body["expires_at"].as_str().unwrap();
+        assert!(expires_at < ends.as_str(), "{expires_at} {ends}");
+    }
+    assert_eq!(api.calls("POST", "/api/v1/api-keys").len(), 2);
 }

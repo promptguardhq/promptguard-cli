@@ -65,6 +65,14 @@ impl CallingKey {
                 .is_some_and(|name| name.eq_ignore_ascii_case(organization))
     }
 
+    /// How long this key has left, short of it by a minute for the two clocks
+    /// to differ in. None for one that never expires.
+    fn seconds_left(&self) -> Option<u64> {
+        let expires_at = Timestamp::parse(self.expires_at.as_deref()?).ok()?;
+        let left = Timestamp::now().seconds_until(expires_at) - 60;
+        Some(u64::try_from(left).unwrap_or(0).max(60))
+    }
+
     #[must_use]
     pub fn scopes(&self) -> Vec<String> {
         self.grants
@@ -310,7 +318,8 @@ impl KeyCreateCommand {
 
         if let Some((client, calling)) = self.minting_credential() {
             let (_, base_url) = resolve_session()?;
-            let expires = self.held_to_the_limit(&base_url, asked)?;
+            let asked = self.within_the_callers(&calling, asked);
+            let expires = self.held_to_the_limit(&base_url, asked, calling.seconds_left())?;
             let key = self.mint(&client, &calling, &name, expires)?;
             return self.hand_over(&key, || {
                 client.delete(&format!("/api-keys/{}", key.id)).is_ok()
@@ -321,7 +330,7 @@ impl KeyCreateCommand {
         let expires = if self.collect.code.is_some() {
             asked
         } else {
-            self.held_to_the_limit(&base_url, asked)?
+            self.held_to_the_limit(&base_url, asked, None)?
         };
         let granted = approval::request(
             &base_url,
@@ -340,11 +349,26 @@ impl KeyCreateCommand {
         self.hand_over(key, || granted.take_back())
     }
 
+    /// The default expiry, ended no later than the key making this one, whose
+    /// children may not outlive it. An expiry that was named is sent as named,
+    /// for the API to refuse.
+    fn within_the_callers(&self, calling: &CallingKey, asked: Option<u64>) -> Option<u64> {
+        match (asked, calling.seconds_left()) {
+            (Some(seconds), Some(left)) if self.expires.is_none() => Some(seconds.min(left)),
+            _ => asked,
+        }
+    }
+
     /// A key that can make keys ends within the server's limit, whichever way it
     /// is made. The server refuses one a User approves past it; one made with a
     /// key from the dashboard it cannot tell from any other caller's, so there
     /// this is what holds it.
-    fn held_to_the_limit(&self, base_url: &str, asked: Option<u64>) -> Result<Option<u64>> {
+    fn held_to_the_limit(
+        &self,
+        base_url: &str,
+        asked: Option<u64>,
+        callers: Option<u64>,
+    ) -> Result<Option<u64>> {
         if !makes_keys(&self.wanted_scopes()) {
             return Ok(asked);
         }
@@ -357,7 +381,7 @@ impl KeyCreateCommand {
             _ => Err(PromptGuardError::Config(format!(
                 "A key that can create other keys must expire within {}. Use --expires {}",
                 days(limit),
-                expiry_flag(limit)
+                expiry_flag(callers.map_or(limit, |left| left.min(limit)))
             ))),
         }
     }

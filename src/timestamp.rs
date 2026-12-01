@@ -41,6 +41,12 @@ impl Timestamp {
         Self(self.0.saturating_add(time::Duration::seconds(seconds)))
     }
 
+    /// Whole seconds from this instant to `later`; negative once it has passed.
+    #[must_use]
+    pub fn seconds_until(self, later: Self) -> i64 {
+        (later.0 - self.0).whole_seconds()
+    }
+
     /// Parse a timestamp in any offset, normalized to UTC.
     ///
     /// Accepts exactly what chrono 0.4's `DateTime<Utc>` deserializer did

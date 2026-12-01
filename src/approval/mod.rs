@@ -236,13 +236,17 @@ fn redeem(base_url: &str, code: &str, verifier: &str) -> Result<GrantedKey> {
 /// How long a key that can make keys may last, as the server says it. A server
 /// that does not say cannot make one for a CLI.
 pub fn minting_key_limit(base_url: &str) -> Result<u64> {
-    server_config(base_url)?
-        .minting_key_max_seconds
-        .ok_or_else(|| {
-            PromptGuardError::Config(format!(
-                "{base_url} does not say how long a key that can create keys may last"
-            ))
-        })
+    let unsaid = || {
+        PromptGuardError::Config(format!(
+            "{base_url} does not say how long a key that can create keys may last, so this CLI \
+             will not make one there"
+        ))
+    };
+    match server_config(base_url) {
+        Ok(config) => config.minting_key_max_seconds.ok_or_else(unsaid),
+        Err(PromptGuardError::Config(_)) => Err(unsaid()),
+        Err(e) => Err(e),
+    }
 }
 
 fn server_config(base_url: &str) -> Result<ServerConfig> {
