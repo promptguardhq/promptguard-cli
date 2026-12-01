@@ -35,7 +35,7 @@ impl TestCommand {
                 println!("\nPossible issues:");
                 println!("  • Network connectivity");
                 println!("  • Proxy endpoint unavailable");
-                return Ok(());
+                return Err(PromptGuardError::AlreadyReported);
             },
         }
 
@@ -49,11 +49,11 @@ impl TestCommand {
             Err(crate::error::PromptGuardError::Auth(msg)) => {
                 Output::error(&format!("✗ API key rejected: {msg}"));
                 println!("\nCheck your key at https://app.promptguard.co/dashboard/api-keys");
-                return Ok(());
+                return Err(PromptGuardError::AlreadyReported);
             },
             Err(e) => {
                 Output::warning(&format!("✗ Could not validate API key: {e}"));
-                return Ok(());
+                return Err(PromptGuardError::AlreadyReported);
             },
         }
 

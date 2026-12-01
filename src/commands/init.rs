@@ -385,7 +385,11 @@ impl InitCommand {
             if !self.force {
                 println!("To proceed anyway: promptguard init --force");
                 println!();
-                return Ok(false);
+                return Err(crate::error::PromptGuardError::Custom(
+                    "Not a git repository, so nothing was changed. Run 'git init' first, \
+                     or re-run with --force"
+                        .to_string(),
+                ));
             }
 
             // Note: .bak backups ARE still created (same strategy as
