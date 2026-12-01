@@ -910,7 +910,7 @@ fn main() {
                 .execute()
                 .map(exit_unless_zero)
             },
-            None => Err(error::PromptGuardError::Config(
+            None => Err(error::PromptGuardError::Usage(
                 "--project-id is required for policy commands".to_string(),
             )),
         },

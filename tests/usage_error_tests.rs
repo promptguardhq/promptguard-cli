@@ -23,6 +23,9 @@ fn a_usage_error_exits_64_and_explains_itself_on_stderr() {
         &["redteam", "--format", "yaml"],
         &["policy"],
         &["scan", "--text", "a", "--file", "b"],
+        // Arguments clap cannot require, so the command does.
+        &["policy", "export"],
+        &["redact"],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), USAGE, "{args:?}");

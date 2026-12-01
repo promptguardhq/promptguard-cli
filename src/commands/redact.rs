@@ -40,7 +40,7 @@ impl RedactCommand {
         } else if let Some(ref file_path) = self.file {
             super::read_input(file_path)?
         } else {
-            return Err(PromptGuardError::Custom(
+            return Err(PromptGuardError::Usage(
                 "Either --text or --file must be provided".to_string(),
             ));
         };
