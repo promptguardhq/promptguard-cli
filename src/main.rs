@@ -28,11 +28,11 @@ mod types;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    ApplyCommand, ConfigCommand, DashboardCommand, DisableCommand, DoctorCommand, EnableCommand,
-    FailMode, InitCommand, KeyAction, KeyCommand, LoginCommand, LogoutCommand, McpClient,
-    McpCommand, McpInstallCommand, McpProxyCommand, PolicyAction, PolicyCommand, ProjectsAction,
-    ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand, RevertCommand, ScanCommand,
-    StatusCommand, TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
+    ApiCommand, ApplyCommand, ConfigCommand, DashboardCommand, DisableCommand, DoctorCommand,
+    EnableCommand, FailMode, InitCommand, KeyAction, KeyCommand, LoginCommand, LogoutCommand,
+    McpClient, McpCommand, McpInstallCommand, McpProxyCommand, PolicyAction, PolicyCommand,
+    ProjectsAction, ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand, RevertCommand,
+    ScanCommand, StatusCommand, TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
 };
 
 /// Grouped command reference + examples for the top-level `--help`.
@@ -77,6 +77,7 @@ Commands:
     policy     Manage guardrail policies as YAML (policy-as-code)
 
   Other
+    api        Call any PromptGuard API route with your stored credentials
     mcp        Start an MCP server, or add it to your AI clients (mcp install)
     mcp-proxy  Wrap an MCP server and check every tool call it receives
     update     Check for CLI updates
@@ -574,6 +575,22 @@ Examples:
         json: bool,
     },
 
+    /// Call any PromptGuard API route with your stored credentials
+    ///
+    /// For a route with no command of its own. The response body is printed to
+    /// stdout unmodified. The key is sent only to the API base the other
+    /// commands use; a full URL is refused.
+    ///
+    /// Exit codes: 0 = the API answered 2xx, 1 = an HTTP or network error,
+    /// 64 = the command line is wrong.
+    #[command(after_help = "\
+Examples:
+  promptguard api GET /usage/stats
+  promptguard api GET /alerts --paginate --query since=2026-11-01T00:00:00Z
+  promptguard api POST /guard --data @request.json
+  promptguard api DELETE /projects/proj_123 -i")]
+    Api(ApiCommand),
+
     /// Open the PromptGuard dashboard in your browser
     Dashboard {
         /// Output the URL as JSON instead of opening browser
@@ -940,6 +957,8 @@ fn main() {
             .execute()
         },
 
+        Commands::Api(command) => command.execute(),
+
         Commands::Dashboard { json } => DashboardCommand { json }.execute(),
     };
 
@@ -1036,6 +1055,7 @@ fn command_requested_json(command: &Commands) -> bool {
         | Commands::Key {
             action: Some(KeySubcommand::Show { json, .. }),
         } => *json,
+        Commands::Api(command) => command.json,
         Commands::Redteam { format, .. } => *format == RedTeamFormat::Json,
         _ => false,
     }

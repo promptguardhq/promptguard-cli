@@ -15,6 +15,85 @@ const CONNECT_TIMEOUT_SECS: u64 = 10;
 /// Request timeout in seconds
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
+/// How often a request refused by a rate limit is sent again.
+pub const MAX_RATE_LIMIT_RETRIES: u32 = 3;
+
+/// The longest wait for a rate limit to clear. The API's windows are a minute.
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
+/// How long to wait before retrying, when `error` is a rate limit that waiting
+/// clears: what the API asked for, up to [`MAX_RATE_LIMIT_WAIT`]. `bot_detected`
+/// is a 429 too, and the API asks callers not to retry it automatically.
+pub fn rate_limit_wait(error: &PromptGuardError) -> Option<Duration> {
+    match error {
+        PromptGuardError::RateLimited(refusal)
+            if refusal.api_code.as_deref() != Some("bot_detected") =>
+        {
+            Some(Duration::from_secs(refusal.retry_after.unwrap_or(1)).min(MAX_RATE_LIMIT_WAIT))
+        },
+        _ => None,
+    }
+}
+
+/// Follow a redirect only where the key may go: the same host over the same
+/// scheme and port, or that host over HTTPS. `reqwest` drops `Authorization`
+/// when a redirect changes host, but `X-API-Key` would go along.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let next = attempt.url();
+        let trusted = attempt.previous().last().is_some_and(|from| {
+            from.origin() == next.origin()
+                || (from.host() == next.host() && next.scheme() == "https" && next.port().is_none())
+        });
+        if trusted && attempt.previous().len() < 10 {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// A URL under the API base: only [`PromptGuardClient::resolve`] makes one.
+#[derive(Debug, Clone)]
+pub struct ApiUrl(url::Url);
+
+impl ApiUrl {
+    /// The same URL with query parameter `name` set to `value`, replacing it.
+    pub fn with_query(&self, name: &str, value: &str) -> Self {
+        let kept: Vec<(String, String)> = self
+            .0
+            .query_pairs()
+            .filter(|(n, _)| n != name)
+            .map(|(n, v)| (n.into_owned(), v.into_owned()))
+            .collect();
+        let mut url = self.0.clone();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(kept)
+            .append_pair(name, value);
+        Self(url)
+    }
+}
+
+/// An answer, whatever its status.
+#[derive(Debug)]
+pub struct ApiResponse {
+    pub status: reqwest::StatusCode,
+    pub headers: reqwest::header::HeaderMap,
+    pub body: Vec<u8>,
+}
+
+impl ApiResponse {
+    /// This answer read as an error.
+    pub fn refusal(&self) -> PromptGuardError {
+        parse_refusal(
+            self.status,
+            &self.headers,
+            &String::from_utf8_lossy(&self.body),
+        )
+    }
+}
+
 /// The host-level root of an API base URL: the base without its trailing
 /// `/api/v1`, where root routes such as `/health` are served. A base without
 /// that suffix (a proxy that mounts the API elsewhere) is returned as is.
@@ -70,7 +149,13 @@ fn parse_refusal(
         retry_after: header("retry-after")
             .and_then(|v| v.trim().parse().ok())
             .or_else(|| envelope.get("retry_after")?.as_u64()),
-        message: message.clone().unwrap_or_else(|| body.to_string()),
+        message: message.clone().unwrap_or_else(|| {
+            if status.is_redirection() {
+                "the API redirected to another host, where the API key is not sent".to_string()
+            } else {
+                body.to_string()
+            }
+        }),
         api_code,
     };
 
@@ -160,6 +245,7 @@ impl PromptGuardClient {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .redirect(redirect_policy())
             .build()
             .map_err(|e| PromptGuardError::Api(format!("Failed to build HTTP client: {e}")))?;
 
@@ -210,6 +296,102 @@ impl PromptGuardClient {
                 "User-Agent",
                 format!("promptguard-cli/{}", env!("CARGO_PKG_VERSION")),
             )
+    }
+
+    /// `path` under the API base, with `query` added to its own.
+    ///
+    /// The key goes with the request, so nothing in `path` may move it: a full
+    /// or scheme-relative URL is refused, as is a path that climbs out of the
+    /// base once the dot segments are resolved, encoded or not.
+    pub fn resolve(&self, path: &str, query: &[(String, String)]) -> Result<ApiUrl> {
+        let refuse = |why: &str| {
+            PromptGuardError::Usage(format!(
+                "PATH must be a path under the API base, such as /projects: {why}"
+            ))
+        };
+        if path
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '#'))
+        {
+            return Err(refuse(
+                "it has a space, backslash, '#' or control character",
+            ));
+        }
+        if path.split('?').next().is_some_and(|p| p.contains("://")) {
+            return Err(refuse(
+                "a full URL is refused, so the API key stays with the API",
+            ));
+        }
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let path = match path.strip_prefix("api/v1") {
+            Some(rest) if rest.starts_with('/') => &rest[1..],
+            _ => path,
+        };
+        if path.is_empty() || path.starts_with(['/', '?']) {
+            return Err(refuse("it names no route"));
+        }
+
+        let invalid = |e: url::ParseError| PromptGuardError::Config(format!("Invalid URL: {e}"));
+        let base = url::Url::parse(&format!("{}/", self.base_url)).map_err(invalid)?;
+        let mut url = url::Url::parse(&format!("{base}{path}")).map_err(invalid)?;
+        if url.origin() != base.origin()
+            || url.username() != base.username()
+            || !url.path().starts_with(base.path())
+        {
+            return Err(refuse("it leads outside the API"));
+        }
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        Ok(ApiUrl(url))
+    }
+
+    /// Send `body` as is and return the answer, whatever its status. A GET is
+    /// retried like any other command's; nothing else is, beyond a connection
+    /// that never opened.
+    pub fn exchange(
+        &self,
+        method: &reqwest::Method,
+        url: &ApiUrl,
+        body: Option<&[u8]>,
+        idempotency_key: Option<&str>,
+        timeout: Duration,
+    ) -> Result<ApiResponse> {
+        let idempotent = *method == reqwest::Method::GET;
+        let mut attempt = 0;
+        loop {
+            let mut request = self.authenticated(method, url.0.as_str()).timeout(timeout);
+            if let Some(body) = body {
+                request = request
+                    .header("Content-Type", "application/json")
+                    .body(body.to_vec());
+            }
+            if let Some(key) = idempotency_key {
+                request = request.header("Idempotency-Key", key);
+            }
+            let answer = request.send().and_then(|response| {
+                let (status, headers) = (response.status(), response.headers().clone());
+                let body = response.bytes()?.to_vec();
+                Ok(ApiResponse {
+                    status,
+                    headers,
+                    body,
+                })
+            });
+            let retryable = match &answer {
+                Ok(response) => idempotent && Self::is_retryable_status(response.status),
+                Err(e) if idempotent => Self::is_retryable_error(e),
+                Err(e) => Self::is_retryable_mutation_error(e),
+            };
+            if retryable && attempt < MAX_RETRIES {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(
+                    RETRY_BASE_DELAY_MS * (1 << (attempt - 1)),
+                ));
+                continue;
+            }
+            return answer.map_err(|e| PromptGuardError::Api(format!("Request failed: {e}")));
+        }
     }
 
     /// Send one request and return what came back, uninterpreted.

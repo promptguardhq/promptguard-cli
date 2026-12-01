@@ -1,3 +1,4 @@
+pub mod api;
 pub mod apply;
 pub mod config;
 pub mod dashboard;
@@ -208,6 +209,7 @@ pub fn resolve_api_key_flag(value: &str) -> crate::error::Result<String> {
     Ok(key)
 }
 
+pub use api::ApiCommand;
 pub use apply::ApplyCommand;
 pub use config::ConfigCommand;
 pub use dashboard::DashboardCommand;
