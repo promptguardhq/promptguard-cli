@@ -89,7 +89,7 @@ change nothing and exit `1`.
 | `1` | It failed: an error, a refused request, a rejected key, or (with `scan --jsonl`) any line that failed |
 | `2` | It worked and found something: blocked content, SDK usage, a failed `verify` check, a bypass with `redteam --fail-on-bypass`, a difference with `policy diff --exit-code` |
 | `3` | An approval was asked for and not given |
-| `4` | An approval is waiting: open the link, approve, then run the command again with `--code` |
+| `4` | An approval is waiting. For a change: approve it at the link, then run the command again with `--approval ID`. For `login` and `key create`: with `--code` |
 | `64` | The command line is wrong: an unknown flag, a bad value, a missing argument |
 
 `mcp-proxy` exits with the wrapped server's own code.
@@ -102,13 +102,14 @@ there; the rest only when the API answered and said so.
 | Field | What it is |
 |-------|------------|
 | `error` | The message |
-| `code` | The CLI's category: `api`, `auth`, `rate_limited`, `quota_exceeded`, `no_credentials`, `config`, `io`, `usage`, `confirmation_required`, ... |
+| `code` | The CLI's category: `api`, `auth`, `rate_limited`, `quota_exceeded`, `no_credentials`, `config`, `io`, `usage`, `confirmation_required`, `approval_required`, `approval_not_given`, ... |
 | `api_code` | The API's own code, such as `content_too_long` |
 | `status` | The HTTP status |
 | `param` | The parameter at fault |
 | `doc_url` | The error's entry in the docs |
 | `request_id` | What to quote to support |
 | `retry_after` | Seconds to wait |
+| `approval_id`, `approval_url`, `expires_at` | With `approval_required`: what to resume with, where its User approves, and until when |
 
 `rate_limited` clears by itself after `retry_after`; `quota_exceeded` does not.
 In text mode the docs link, request id and wait are on stderr under the message.
@@ -141,6 +142,37 @@ supported.
 the key and the response it gave, errors included, for 24 hours, and answers any
 request to that path with it, whatever its body. Use a new key for each distinct
 request, and none for a response that is a secret, such as a new API key.
+
+### Changes that need approval
+
+A change that loosens protection, deletes something or takes a Device out of
+service is refused when a CLI sign-in makes it, until the person signed in
+approves it in the dashboard. Nothing in the CLI can approve, `--yes` included.
+An ordinary API key is not held.
+
+```bash
+promptguard policy apply p.yaml --project-id proj_123 --json   # exit 4: approval_id, approval_url
+promptguard approvals get apr_123 --json                       # pending, approved, declined, ...
+promptguard policy apply p.yaml --project-id proj_123 --approval apr_123
+```
+
+`api` and `policy apply` take these flags. For an agent:
+
+1. Make the change with `--json`. On exit `0` it is done.
+2. On exit `4`, show the person `approval_url` and stop, or poll
+   `approvals get` no faster than its `retry_after`.
+3. When it is `approved`, run the **identical** command with `--approval ID`. It
+   runs once; a changed body is refused as `approval_invalid` (exit `1`).
+4. On exit `3` the answer was no, or never came: do not ask again unprompted.
+   `approvals cancel ID` withdraws a request nobody needs.
+
+`--wait` does 2 and 3 in one command: it prints the link, waits until it is
+approved and sends the change again, exiting `3` if it is declined or expires.
+`--timeout SECONDS` stops sooner and exits `4`, with the approval still open. A
+browser is opened only when stdout is a terminal, the link is HTTPS and
+`--no-browser` is absent. An `--idempotency-key` is not sent beside an approval,
+which is already good for one use. `api --json` reports these as the CLI's JSON
+error, not the API's body.
 
 ### Many texts at once
 
