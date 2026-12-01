@@ -390,7 +390,7 @@ impl PromptGuardClient {
                 ));
                 continue;
             }
-            return answer.map_err(|e| PromptGuardError::Api(format!("Request failed: {e}")));
+            return answer.map_err(|e| PromptGuardError::Network(format!("Request failed: {e}")));
         }
     }
 
@@ -519,7 +519,7 @@ impl PromptGuardClient {
                         )));
                         continue;
                     }
-                    return Err(PromptGuardError::Api(format!("Request failed: {e}")));
+                    return Err(PromptGuardError::Network(format!("Request failed: {e}")));
                 },
             }
         }
@@ -541,7 +541,7 @@ impl PromptGuardClient {
         let response = self
             .authenticated(&reqwest::Method::GET, &url)
             .send()
-            .map_err(|e| PromptGuardError::Api(format!("Request failed: {e}")))?;
+            .map_err(|e| PromptGuardError::Network(format!("Request failed: {e}")))?;
         let status = response.status();
         if !status.is_success() {
             return Err(PromptGuardError::Api(format!(

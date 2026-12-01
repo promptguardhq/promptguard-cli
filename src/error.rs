@@ -112,6 +112,12 @@ pub enum PromptGuardError {
     #[error("API error: {0}")]
     Api(String),
 
+    /// The API did not answer: no connection, or a timeout. The same category
+    /// as [`Api`](Self::Api), which it always was; told apart for the MCP
+    /// server's errors.
+    #[error("API error: {0}")]
+    Network(String),
+
     /// The API answered with an error.
     #[error("API error: API error ({}): {}", .0.status_line(), .0.message)]
     ApiRefused(Box<ApiRefusal>),
@@ -175,7 +181,7 @@ impl PromptGuardError {
             Self::Json(_) => "json",
             Self::Parse(_) => "parse",
             Self::Config(_) => "config",
-            Self::Api(_) | Self::ApiRefused(_) => "api",
+            Self::Api(_) | Self::Network(_) | Self::ApiRefused(_) => "api",
             Self::RateLimited(_) => "rate_limited",
             Self::QuotaExceeded(_) => "quota_exceeded",
             Self::NotInitialized => "not_initialized",

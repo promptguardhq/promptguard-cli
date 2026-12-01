@@ -330,13 +330,15 @@ fn status_output_schema() -> serde_json::Value {
         "type": "object",
         "properties": {
             "initialized": {"type": "boolean"},
+            "authenticated": {"type": "boolean"},
+            "api_key_source": {"type": "string"},
             "api_key_type": {"type": "string"},
             "proxy_url": {"type": "string"},
             "providers": {"type": "array", "items": {"type": "string"}},
             "version": {"type": "string"},
             "message": {"type": "string"}
         },
-        "required": ["initialized", "version"]
+        "required": ["initialized", "authenticated", "version"]
     })
 }
 
@@ -588,7 +590,7 @@ fn handle_scan_text(params: &serde_json::Value) -> serde_json::Value {
         serde_json::json!({ "content": text, "type": content_type }),
     ) {
         Ok(response) => tool_ok(&response),
-        Err(e) => tool_api_error(e),
+        Err(e) => tool_api_error(&e),
     }
 }
 
@@ -694,22 +696,38 @@ fn pii_types(
     }
 }
 
-/// A failed API call as a tool error the model can act on. A refusal in the
-/// API's error envelope keeps its code, as the hosted server's error result
-/// (`{"kind": "error", "error", "code"}`), so a client branches on `code`
-/// (`unknown_pii_type`) the same way against either server.
-fn tool_api_error(error: PromptGuardError) -> serde_json::Value {
-    match error {
-        PromptGuardError::ApiRefused(refusal) if refusal.api_code.is_some() => {
-            let mut result = tool_ok(&serde_json::json!({
-                "kind": "error",
-                "error": refusal.message,
-                "code": refusal.api_code,
-            }));
-            result["isError"] = serde_json::Value::Bool(true);
-            result
-        },
-        other => tool_error(&format!("Error: {other}")),
+/// A failed API call as a tool error the model can act on, in the hosted
+/// server's shape (`{"kind": "error", "error", "code"}`), so a client branches
+/// on `code` (`unknown_pii_type`) the same way against either server. `code` is
+/// the API's when it sent one, else the CLI's, with `network_error` for an API
+/// that did not answer. Whatever else the API said (`status`, `param`,
+/// `doc_url`, `request_id`, `retry_after`) is beside it.
+fn tool_api_error(error: &PromptGuardError) -> serde_json::Value {
+    let refusal = error.refusal();
+    let mut object = error.to_json();
+    object.insert("kind".to_string(), "error".into());
+    if let Some(refusal) = refusal {
+        object.insert("error".to_string(), refusal_message(error, refusal).into());
+    }
+    let code = match (refusal.and_then(|r| r.api_code.clone()), error) {
+        (Some(code), _) => code,
+        (None, PromptGuardError::Network(_)) => "network_error".to_string(),
+        (None, _) => error.code().to_string(),
+    };
+    object.insert("code".to_string(), code.into());
+    // `code` is already the API's here.
+    object.remove("api_code");
+    let mut result = tool_ok(&object.into());
+    result["isError"] = serde_json::Value::Bool(true);
+    result
+}
+
+/// The API's own words, or the CLI's when the API sent none.
+fn refusal_message(error: &PromptGuardError, refusal: &crate::error::ApiRefusal) -> String {
+    if refusal.message.trim().is_empty() {
+        error.to_string()
+    } else {
+        refusal.message.clone()
     }
 }
 
@@ -748,42 +766,53 @@ fn handle_redact(params: &serde_json::Value) -> serde_json::Value {
             },
             None => tool_error("Error: the PromptGuard API returned no redacted text"),
         },
-        Err(e) => tool_api_error(e),
+        Err(e) => tool_api_error(&e),
     }
 }
 
+/// The codebase's config and the key this server would use, each reported on
+/// its own: a key from the environment needs no `.promptguard.json`. The key is
+/// resolved, not checked against the API.
 fn handle_status(_params: &serde_json::Value) -> serde_json::Value {
-    let result = (|| -> Result<serde_json::Value> {
-        let config_manager = ConfigManager::new(None)?;
-        let config = config_manager.load()?;
-
-        // Report the effective credential/base URL (env > project > global,
-        // with the exfiltration guard) rather than the raw project config.
-        let (api_key, base_url) = crate::auth::resolve_session()?;
-
-        let key_type = if api_key.starts_with("pg_live_") {
-            "live"
-        } else {
-            "unknown"
-        };
-
-        Ok(serde_json::json!({
-            "initialized": true,
-            "api_key_type": key_type,
-            "proxy_url": base_url,
-            "providers": config.providers,
-            "version": env!("CARGO_PKG_VERSION"),
-        }))
-    })();
-
-    match result {
-        Ok(info) => tool_ok(&info),
-        Err(_) => tool_ok(&serde_json::json!({
-            "initialized": false,
-            "message": "PromptGuard is not configured. Run 'promptguard init' first.",
-            "version": env!("CARGO_PKG_VERSION"),
-        })),
+    let config = ConfigManager::new(None).ok().and_then(|cm| cm.load().ok());
+    let mut report = serde_json::json!({
+        "initialized": config.is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    if let Some(config) = &config {
+        report["providers"] = serde_json::json!(config.providers);
     }
+
+    // The effective credential and base URL (env > project > global, with the
+    // exfiltration guard) rather than the raw project config.
+    let resolved = crate::auth::resolve_session()
+        .and_then(|session| Ok((session, crate::auth::resolve_api_key_with_source()?.1)));
+    report["authenticated"] = resolved.is_ok().into();
+    match resolved {
+        Ok(((api_key, base_url), source)) => {
+            let key_type = if api_key.starts_with("pg_live_") {
+                "live"
+            } else {
+                "unknown"
+            };
+            report["api_key_type"] = key_type.into();
+            report["api_key_source"] = match source {
+                crate::auth::CredentialSource::Env => "environment",
+                crate::auth::CredentialSource::ProjectConfig => "project",
+                _ => "global",
+            }
+            .into();
+            report["proxy_url"] = base_url.into();
+            if config.is_none() {
+                report["message"] = "An API key is set, so scans and redaction work. This \
+                    directory has no .promptguard.json; run 'promptguard init' to route its \
+                    LLM calls through PromptGuard."
+                    .into();
+            }
+        },
+        Err(e) => report["message"] = e.to_string().into(),
+    }
+    tool_ok(&report)
 }
 
 /// `promptguard_auth` used to accept the key as an argument and save it. A
