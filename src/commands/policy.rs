@@ -4,6 +4,7 @@
 //! Maps to the existing guardrail config API - a YAML front-end,
 //! not a new config system.
 
+use super::scan::{EXIT_CLEAN, EXIT_FINDINGS};
 use crate::api::PromptGuardClient;
 use crate::error::{PromptGuardError, Result};
 use serde::{Deserialize, Serialize};
@@ -38,7 +39,7 @@ const VALID_PII_MODES: &[&str] = &["redact", "mask", "block", "tokenize"];
 
 pub enum PolicyAction {
     Apply { file: String, dry_run: bool },
-    Diff { file: String },
+    Diff { file: String, exit_code: bool },
     Export,
 }
 
@@ -47,10 +48,53 @@ pub struct PolicyCommand {
     pub project_id: String,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
+    pub json: bool,
+}
+
+/// One field that differs. A side the field is absent from is `None`, which a
+/// JSON `null` is not.
+struct Change {
+    field: String,
+    current: Option<serde_json::Value>,
+    desired: Option<serde_json::Value>,
+}
+
+impl Change {
+    fn new(
+        field: String,
+        current: Option<&serde_json::Value>,
+        desired: Option<&serde_json::Value>,
+    ) -> Self {
+        Self {
+            field,
+            current: current.cloned(),
+            desired: desired.cloned(),
+        }
+    }
+
+    fn text(side: Option<&serde_json::Value>) -> String {
+        side.map_or_else(|| "(none)".to_string(), ToString::to_string)
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let mut object = serde_json::json!({ "field": self.field });
+        for (name, side) in [("current", &self.current), ("desired", &self.desired)] {
+            if let Some(value) = side {
+                object[name] = value.clone();
+            }
+        }
+        object
+    }
+}
+
+fn changes_json(changes: &[Change]) -> Vec<serde_json::Value> {
+    changes.iter().map(Change::to_json).collect()
 }
 
 impl PolicyCommand {
-    pub fn execute(self) -> Result<()> {
+    /// Returns the process exit code: 2 from `diff --exit-code` when there are
+    /// differences, else 0.
+    pub fn execute(self) -> Result<i32> {
         // Resolve credentials through the shared precedence (env > project >
         // global) and the key-exfiltration guard, unless the caller passed an
         // explicit --api-key ('-' reads the key from stdin, like init/login).
@@ -66,9 +110,25 @@ impl PolicyCommand {
             .map_err(|e| PromptGuardError::Config(format!("Failed to create client: {e}")))?;
 
         match self.action {
-            PolicyAction::Apply { ref file, dry_run } => self.apply(&client, file, dry_run),
-            PolicyAction::Diff { ref file } => self.diff(&client, file),
-            PolicyAction::Export => self.export(&client),
+            PolicyAction::Apply { ref file, dry_run } => {
+                self.apply(&client, file, dry_run)?;
+                Ok(EXIT_CLEAN)
+            },
+            PolicyAction::Diff {
+                ref file,
+                exit_code,
+            } => {
+                let differs = self.diff(&client, file)?;
+                Ok(if differs && exit_code {
+                    EXIT_FINDINGS
+                } else {
+                    EXIT_CLEAN
+                })
+            },
+            PolicyAction::Export => {
+                self.export(&client)?;
+                Ok(EXIT_CLEAN)
+            },
         }
     }
 
@@ -180,11 +240,8 @@ impl PolicyCommand {
         Ok(resp.guardrails)
     }
 
-    fn compute_diff(
-        current: &serde_json::Value,
-        desired: &serde_json::Value,
-    ) -> Vec<(String, String, String)> {
-        let mut diffs: Vec<(String, String, String)> = Vec::new();
+    fn compute_diff(current: &serde_json::Value, desired: &serde_json::Value) -> Vec<Change> {
+        let mut diffs: Vec<Change> = Vec::new();
 
         let cur_map = current.as_object().cloned().unwrap_or_default();
         let des_map = desired.as_object().cloned().unwrap_or_default();
@@ -215,50 +272,64 @@ impl PolicyCommand {
                         let ov = old_obj.get(sk);
                         let nv = new_obj.get(sk);
                         if ov != nv {
-                            diffs.push((
-                                format!("{key}.{sk}"),
-                                ov.map_or("(none)".to_string(), std::string::ToString::to_string),
-                                nv.map_or("(none)".to_string(), std::string::ToString::to_string),
-                            ));
+                            diffs.push(Change::new(format!("{key}.{sk}"), ov, nv));
                         }
                     }
                 },
-                _ => {
-                    diffs.push((
-                        key.clone(),
-                        old.map_or("(none)".to_string(), std::string::ToString::to_string),
-                        new.map_or("(none)".to_string(), std::string::ToString::to_string),
-                    ));
-                },
+                _ => diffs.push(Change::new(key.clone(), old, new)),
             }
         }
 
         diffs
     }
 
+    /// What a person sees; `--json` prints one JSON value and nothing else.
+    fn say(&self, text: &str) {
+        if !self.json {
+            println!("{text}");
+        }
+    }
+
+    fn print_applied(&self, applied: bool, dry_run: bool, changes: &[Change]) -> Result<()> {
+        if self.json {
+            let report = serde_json::json!({
+                "applied": applied,
+                "dry_run": dry_run,
+                "changes": changes_json(changes),
+            });
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Ok(())
+    }
+
     fn apply(&self, client: &PromptGuardClient, file: &str, dry_run: bool) -> Result<()> {
-        println!("📋 Loading policy from {file}...\n");
+        self.say(&format!("📋 Loading policy from {file}...\n"));
 
         let desired = Self::load_yaml(file)?;
-        println!("✅ Policy validated successfully\n");
+        self.say("✅ Policy validated successfully\n");
 
         let current = self.fetch_current(client)?;
-        let diffs = Self::compute_diff(&current, &desired);
+        let changes = Self::compute_diff(&current, &desired);
 
-        if diffs.is_empty() {
-            println!("No changes - policy already matches.");
-            return Ok(());
+        if changes.is_empty() {
+            self.say("No changes - policy already matches.");
+            return self.print_applied(false, dry_run, &changes);
         }
 
-        println!("Changes to apply:\n");
-        for (field, old, new) in &diffs {
-            println!("  {field}: {old} -> {new}");
+        self.say("Changes to apply:\n");
+        for change in &changes {
+            self.say(&format!(
+                "  {}: {} -> {}",
+                change.field,
+                Change::text(change.current.as_ref()),
+                Change::text(change.desired.as_ref())
+            ));
         }
-        println!();
+        self.say("");
 
         if dry_run {
-            println!("(dry-run) No changes applied.");
-            return Ok(());
+            self.say("(dry-run) No changes applied.");
+            return self.print_applied(false, dry_run, &changes);
         }
 
         let endpoint = self.endpoint()?;
@@ -269,35 +340,46 @@ impl PolicyCommand {
             },
         )?;
 
-        println!("✅ Policy applied successfully.");
-        Ok(())
+        self.say("✅ Policy applied successfully.");
+        self.print_applied(true, dry_run, &changes)
     }
 
-    fn diff(&self, client: &PromptGuardClient, file: &str) -> Result<()> {
-        println!("📋 Comparing {file} against live config...\n");
+    /// Returns whether there are differences.
+    fn diff(&self, client: &PromptGuardClient, file: &str) -> Result<bool> {
+        self.say(&format!("📋 Comparing {file} against live config...\n"));
 
         let desired = Self::load_yaml(file)?;
         let current = self.fetch_current(client)?;
-        let diffs = Self::compute_diff(&current, &desired);
+        let changes = Self::compute_diff(&current, &desired);
 
-        if diffs.is_empty() {
+        if self.json {
+            let report = serde_json::json!({
+                "differs": !changes.is_empty(),
+                "changes": changes_json(&changes),
+            });
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else if changes.is_empty() {
             println!("No differences - policy matches live config.");
         } else {
             println!("Differences:\n");
-            for (field, old, new) in &diffs {
-                println!("  {field}:");
-                println!("    - {old}");
-                println!("    + {new}");
+            for change in &changes {
+                println!("  {}:", change.field);
+                println!("    - {}", Change::text(change.current.as_ref()));
+                println!("    + {}", Change::text(change.desired.as_ref()));
             }
         }
 
-        Ok(())
+        Ok(!changes.is_empty())
     }
 
     fn export(&self, client: &PromptGuardClient) -> Result<()> {
         let current = self.fetch_current(client)?;
 
         let wrapper = serde_json::json!({ "guardrails": current });
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(&wrapper)?);
+            return Ok(());
+        }
         let yaml_str = serde_saphyr::to_string(&wrapper)
             .map_err(|e| PromptGuardError::Config(format!("Failed to serialize YAML: {e}")))?;
 

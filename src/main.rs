@@ -445,7 +445,7 @@ Examples:
     #[command(after_help = "\
 Examples:
   promptguard policy export --project-id proj_123 > policy.yaml
-  promptguard policy diff policy.yaml --project-id proj_123
+  promptguard policy diff policy.yaml --project-id proj_123 --exit-code
   promptguard policy apply policy.yaml --project-id proj_123 --dry-run")]
     Policy {
         /// Action to perform: apply, diff, or export
@@ -468,6 +468,10 @@ Examples:
         /// API base URL
         #[arg(long, global = true)]
         base_url: Option<String>,
+
+        /// Output results as JSON (for scripting)
+        #[arg(long, global = true)]
+        json: bool,
     },
 
     /// Start MCP (Model Context Protocol) server for IDE integration
@@ -712,9 +716,13 @@ enum PolicySubcommand {
     Diff {
         /// Path to the YAML policy file
         file: String,
+
+        /// Exit 2 when there are differences, 0 when there are none
+        #[arg(long)]
+        exit_code: bool,
     },
 
-    /// Export the current live config as YAML (to stdout)
+    /// Export the current live config as YAML, or JSON with --json (to stdout)
     Export,
 }
 
@@ -880,13 +888,16 @@ fn main() {
             project_id,
             api_key,
             base_url,
+            json,
         } => match project_id {
             Some(project_id) => {
                 let policy_action = match action {
                     PolicySubcommand::Apply { file, dry_run } => {
                         PolicyAction::Apply { file, dry_run }
                     },
-                    PolicySubcommand::Diff { file } => PolicyAction::Diff { file },
+                    PolicySubcommand::Diff { file, exit_code } => {
+                        PolicyAction::Diff { file, exit_code }
+                    },
                     PolicySubcommand::Export => PolicyAction::Export,
                 };
                 PolicyCommand {
@@ -894,8 +905,10 @@ fn main() {
                     project_id,
                     api_key,
                     base_url,
+                    json,
                 }
                 .execute()
+                .map(exit_unless_zero)
             },
             None => Err(error::PromptGuardError::Config(
                 "--project-id is required for policy commands".to_string(),
@@ -1072,6 +1085,7 @@ fn command_requested_json(command: &Commands) -> bool {
         | Commands::Logout { json, .. }
         | Commands::Whoami { json, .. }
         | Commands::Projects { json, .. }
+        | Commands::Policy { json, .. }
         | Commands::Dashboard { json, .. }
         | Commands::Key {
             action: Some(KeySubcommand::Show { json, .. }),
