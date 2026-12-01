@@ -1,6 +1,6 @@
 use crate::api::PromptGuardClient;
-use crate::auth::{load_credentials, resolve_api_key, resolve_session, save_credentials};
-use crate::error::Result;
+use crate::auth::{load_credentials, resolve_session, save_credentials};
+use crate::error::{PromptGuardError, Result};
 use crate::output::Output;
 
 pub enum ProjectsAction {
@@ -73,14 +73,20 @@ impl ProjectsCommand {
     }
 
     fn select(&self, project_id: &str) -> Result<()> {
-        let mut creds = load_credentials()?
-            .unwrap_or_else(|| crate::auth::GlobalCredentials::pasted(String::new(), None));
+        // Nothing is stored that was not already: a key from the environment is
+        // used to ask and never written down.
+        let mut creds = load_credentials()?.ok_or_else(|| {
+            PromptGuardError::Config(
+                "Run 'promptguard login' first: the active project is kept with your sign-in"
+                    .to_string(),
+            )
+        })?;
 
         // A sign-in acts in the project its User approved, held by the server:
         // another here would be a label and nothing more.
         if let Some(sign_in) = creds.active_sign_in() {
             if sign_in.project.id != project_id {
-                return Err(crate::error::PromptGuardError::Config(format!(
+                return Err(PromptGuardError::Config(format!(
                     "This sign-in acts in the project {} ({}). To act in another, run \
                      'promptguard login --org {} --project {project_id}'",
                     sign_in.project.name, sign_in.project.id, sign_in.organization.id
@@ -88,9 +94,13 @@ impl ProjectsCommand {
             }
         }
 
-        // If no API key in global creds, try resolving
-        if creds.api_key.is_empty() {
-            creds.api_key = resolve_api_key()?;
+        let (api_key, base_url) = resolve_session()?;
+        let projects: Vec<Project> =
+            PromptGuardClient::new(api_key, Some(base_url))?.get("/projects")?;
+        if !projects.iter().any(|p| p.id == project_id) {
+            return Err(PromptGuardError::Config(format!(
+                "No project of yours is '{project_id}'. See 'promptguard projects list'"
+            )));
         }
 
         creds.active_project = Some(project_id.to_string());
@@ -111,4 +121,9 @@ impl ProjectsCommand {
 
         Ok(())
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Project {
+    id: String,
 }

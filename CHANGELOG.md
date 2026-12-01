@@ -27,6 +27,14 @@ survives three releases is a changelog nobody is maintaining.
 - `promptguard whoami` also shows the organization, project, scopes and expiry
   of the credential in use, when it may read them (`keys:read`).
 
+### Fixed
+
+- `whoami` says a key the API refuses is not authenticated, and exits 1.
+- `login --api-key -` with nothing on stdin is an error, and `--json` puts
+  nothing but the result on stdout.
+- `projects select` refuses a project that is not yours, and no longer writes a
+  key from `PROMPTGUARD_API_KEY` into `~/.promptguard/credentials.json`.
+
 ### Added
 
 - **`promptguard key create`**: make an API key from the terminal, with its

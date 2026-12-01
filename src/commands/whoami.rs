@@ -65,6 +65,26 @@ impl WhoamiCommand {
         // Where it acts, as the server has it. Absent when the key may not ask
         // (it needs `keys:read`).
         let calling = connected.then(|| CallingKey::of(&client)).flatten();
+        // A key the server refuses is not a sign-in, whatever is stored here.
+        if connected && calling.is_none() && client.rejects_this_key() {
+            if self.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "authenticated": false,
+                        "error": "The API refused this key",
+                        "api_key": masked_key,
+                        "source": source,
+                        "base_url": base_url,
+                        "api_reachable": true,
+                    }))?
+                );
+            } else {
+                Output::error(&format!("The API refused {masked_key}, from {source}."));
+                Output::info("Run 'promptguard login' to sign in again.");
+            }
+            return Err(crate::error::PromptGuardError::AlreadyReported);
+        }
 
         if self.json {
             let result = serde_json::json!({
