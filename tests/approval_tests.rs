@@ -1275,7 +1275,7 @@ fn a_key_made_with_one_that_expires_ends_before_it_by_default() {
     let api = Api::start();
     let cli = Cli::new(&api);
     let now = std::time::SystemTime::now();
-    let at = time::OffsetDateTime::from(now + Duration::from_secs(2 * 86_400));
+    let at = time::OffsetDateTime::from(now + Duration::from_hours(48));
     let ends = format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
         at.year(),
