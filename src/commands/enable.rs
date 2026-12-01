@@ -57,7 +57,7 @@ impl EnableCommand {
             println!("  ✓ No code modification needed");
         }
 
-        if !self.yes && !Output::confirm("Continue?", true)? {
+        if !self.yes && !Output::confirm_change("enable", "Continue?", true)? {
             return Ok(());
         }
 

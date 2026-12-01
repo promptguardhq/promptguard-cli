@@ -44,7 +44,7 @@ impl InitCommand {
         let config_manager = ConfigManager::new(None)?;
         if config_manager.exists() && !self.dry_run {
             Output::warning("PromptGuard is already initialized in this project.");
-            if !self.auto && !Output::confirm("Reinitialize?", false)? {
+            if !self.auto && !Output::confirm_change("init", "Reinitialize?", false)? {
                 return Ok(());
             }
         }
@@ -150,7 +150,7 @@ impl InitCommand {
         // Confirm changes
         if !self.auto && !self.dry_run {
             println!();
-            if !Output::confirm("Apply these changes?", true)? {
+            if !Output::confirm_change("init", "Apply these changes?", true)? {
                 return Ok(());
             }
         }
@@ -397,7 +397,8 @@ impl InitCommand {
 
             if !self.auto
                 && !self.dry_run
-                && !Output::confirm(
+                && !Output::confirm_change(
+                    "init",
                     "Are you SURE you want to continue without version control?",
                     false,
                 )?

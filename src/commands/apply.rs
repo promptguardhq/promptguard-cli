@@ -24,7 +24,7 @@ impl ApplyCommand {
         println!("  • Proxy URL: {}", config.proxy_url);
         println!("  • Providers: {}", config.providers.join(", "));
 
-        if !self.yes && !Output::confirm("Proceed?", true)? {
+        if !self.yes && !Output::confirm_change("apply", "Proceed?", true)? {
             return Ok(());
         }
 

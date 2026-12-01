@@ -60,7 +60,7 @@ impl RevertCommand {
             println!("verify the result manually afterwards.");
         }
 
-        if !self.yes && !Output::confirm("\nContinue with revert?", true)? {
+        if !self.yes && !Output::confirm_change("revert", "\nContinue with revert?", true)? {
             Output::info("Revert cancelled");
             return Ok(());
         }

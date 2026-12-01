@@ -171,14 +171,29 @@ impl Output {
             .collect()
     }
 
+    /// Ask whether to make a change, and return the answer.
+    ///
+    /// With no terminal on stdin (piped, redirected or closed: CI, an agent,
+    /// an editor extension) there is nobody to ask, and taking the default
+    /// would be answering yes on the user's behalf. So it fails, naming the
+    /// `--yes` flag that `action` (the command) takes.
+    pub fn confirm_change(action: &str, prompt: &str, default: bool) -> Result<bool> {
+        use std::io::IsTerminal;
+
+        if !io::stdin().is_terminal() {
+            return Err(PromptGuardError::ConfirmationRequired(format!(
+                "'promptguard {action}'"
+            )));
+        }
+        Self::confirm(prompt, default)
+    }
+
     /// Ask a yes/no question and return the answer.
     ///
-    /// Non-interactive safety: when stdin is not a TTY (piped, redirected, or
-    /// closed, e.g. spawned by an editor extension or CI), or when
-    /// `read_line` hits EOF, this falls through to `default` instead of
-    /// blocking forever on input that will never arrive. Callers that need a
-    /// scripted "yes" should pass their command's `--yes` flag rather than
-    /// piping input.
+    /// When stdin is not a terminal, or hits end of file, no answer is coming,
+    /// and the answer is no whatever the default: only a person, or `--yes`,
+    /// says yes. A command that would change something asks with
+    /// [`confirm_change`](Self::confirm_change) instead.
     pub fn confirm(prompt: &str, default: bool) -> Result<bool> {
         use std::io::IsTerminal;
 
@@ -186,11 +201,8 @@ impl Output {
         let bold_prompt = Self::colorize(prompt, |s| s.bold());
 
         if !io::stdin().is_terminal() {
-            let answer = if default { "yes" } else { "no" };
-            println!(
-                "{bold_prompt} [{default_str}]: {answer} (stdin is not interactive; using default)"
-            );
-            return Ok(default);
+            println!("{bold_prompt} [{default_str}]: no (stdin is not interactive)");
+            return Ok(false);
         }
 
         print!("{bold_prompt} [{default_str}]: ");
@@ -204,7 +216,7 @@ impl Output {
         // EOF (Ctrl-D / stream closed): no answer is coming.
         if bytes_read == 0 {
             println!();
-            return Ok(default);
+            return Ok(false);
         }
 
         let input = input.trim().to_lowercase();

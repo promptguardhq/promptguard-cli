@@ -141,6 +141,10 @@ pub enum PromptGuardError {
     #[error("Authentication failed: {0}")]
     Auth(AuthFailure),
 
+    /// A change was asked for with nobody there to confirm it.
+    #[error("{0} needs a yes, and there is no terminal to ask. Re-run with --yes to confirm.")]
+    ConfirmationRequired(String),
+
     // Sentinel: the command has ALREADY rendered a fully-formatted, actionable
     // error to the user. The top-level handler exits non-zero WITHOUT printing
     // anything further, so the message is not shown twice. Its Display is never
@@ -173,6 +177,7 @@ impl PromptGuardError {
             Self::NoCredentials => "no_credentials",
             Self::InvalidApiKey => "invalid_api_key",
             Self::Auth(_) => "auth",
+            Self::ConfirmationRequired(_) => "confirmation_required",
             Self::AlreadyReported => "already_reported",
             Self::Custom(_) => "error",
         }

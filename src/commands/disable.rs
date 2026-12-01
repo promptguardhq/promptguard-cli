@@ -186,7 +186,7 @@ impl DisableCommand {
             }
         );
 
-        if !self.yes && !Output::confirm("Continue?", true)? {
+        if !self.yes && !Output::confirm_change("disable", "Continue?", true)? {
             return Ok(());
         }
 

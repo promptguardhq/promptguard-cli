@@ -157,7 +157,7 @@ Examples:
         #[arg(long, default_value = ".env")]
         env_file: String,
 
-        /// Skip confirmation prompts (for CI/CD)
+        /// Skip confirmation prompts. Required when stdin is not a terminal
         #[arg(short = 'y', long = "yes", alias = "auto")]
         auto: bool,
 
@@ -254,7 +254,7 @@ Examples:
     ///
     /// Use this after modifying files manually or adding new SDK usage.
     Apply {
-        /// Skip confirmation prompt
+        /// Skip confirmation prompt. Required when stdin is not a terminal
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -263,7 +263,7 @@ Examples:
     ///
     /// LLM requests will go directly to providers until re-enabled.
     Disable {
-        /// Skip confirmation prompt (for CI/CD and non-interactive callers)
+        /// Skip confirmation prompt. Required when stdin is not a terminal
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -277,7 +277,7 @@ Examples:
         #[arg(long)]
         runtime: bool,
 
-        /// Skip confirmation prompt (for CI/CD and non-interactive callers)
+        /// Skip confirmation prompt. Required when stdin is not a terminal
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -287,7 +287,7 @@ Examples:
     /// Reverts all file changes and removes configuration.
     /// Use git to review changes before confirming.
     Revert {
-        /// Skip confirmation prompt
+        /// Skip confirmation prompt. Required when stdin is not a terminal
         #[arg(short = 'y', long)]
         yes: bool,
     },

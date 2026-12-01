@@ -920,17 +920,18 @@ fn test_disable_yes_flag_does_not_block_on_stdin() {
     assert!(!config.enabled, "disable --yes must actually disable");
 }
 
-/// Even WITHOUT --yes, a non-interactive stdin must fall through to the
-/// prompt's default answer instead of blocking forever.
+/// WITHOUT --yes, a non-interactive stdin must be refused instead of blocking
+/// forever or being taken for a yes.
 #[test]
-fn test_disable_without_yes_falls_back_to_default_on_non_tty_stdin() {
+fn test_disable_without_yes_is_refused_on_non_tty_stdin() {
     let temp_dir = TempDir::new().unwrap();
     write_minimal_config(temp_dir.path());
 
     let status = run_with_open_stdin(temp_dir.path(), &["disable"]);
-    assert!(
-        status.success(),
-        "disable must exit (default answer) when stdin is not a TTY"
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "disable must refuse, not assume yes, when stdin is not a TTY"
     );
 }
 
