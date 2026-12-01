@@ -224,7 +224,7 @@ pub use mcp_proxy::{FailMode, McpProxyCommand};
 pub use policy::{PolicyAction, PolicyCommand};
 pub use projects::{ProjectsAction, ProjectsCommand};
 pub use redact::RedactCommand;
-pub use redteam::RedTeamCommand;
+pub use redteam::{RedTeamCommand, RedTeamFormat};
 pub use revert::RevertCommand;
 pub use scan::ScanCommand;
 pub use status::StatusCommand;

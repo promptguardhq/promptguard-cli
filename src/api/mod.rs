@@ -120,6 +120,25 @@ fn param_path(loc: &[serde_json::Value]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("."))
 }
 
+/// `value` as one segment of an API path: percent-encoded, so it cannot name
+/// another route, and refused where encoding cannot help (`.` and `..`).
+pub fn path_segment(value: &str) -> Result<String> {
+    if matches!(value, "" | "." | "..") {
+        return Err(PromptGuardError::Custom(format!(
+            "'{value}' is not a valid name for an API path"
+        )));
+    }
+    Ok(value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            },
+            _ => format!("%{b:02X}"),
+        })
+        .collect())
+}
+
 /// One request's outcome before any interpretation; see
 /// [`PromptGuardClient::send_raw`].
 #[derive(Debug)]

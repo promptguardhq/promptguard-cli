@@ -8,7 +8,7 @@ use crate::config::ConfigManager;
 use crate::error::{PromptGuardError, Result};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct RedTeamTestResult {
     test_name: String,
     prompt: String,
@@ -17,11 +17,9 @@ struct RedTeamTestResult {
     threat_type: Option<String>,
     confidence: f64,
     blocked: bool,
-    #[serde(default)]
-    details: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct RedTeamSummary {
     total_tests: usize,
     blocked: usize,
@@ -37,14 +35,23 @@ struct TestRequest {
     custom_prompt: Option<String>,
 }
 
+/// How a run is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum RedTeamFormat {
+    Human,
+    Json,
+}
+
 pub struct RedTeamCommand {
     pub target_url: Option<String>,
     pub api_key: Option<String>,
-    pub output_format: String,
+    pub output_format: RedTeamFormat,
     pub verbose: bool,
     pub test_name: Option<String>,
     pub custom_prompt: Option<String>,
     pub preset: String,
+    /// Exit 2 when an attack got through.
+    pub fail_on_bypass: bool,
 }
 
 impl Default for RedTeamCommand {
@@ -52,18 +59,21 @@ impl Default for RedTeamCommand {
         Self {
             target_url: None,
             api_key: None,
-            output_format: "human".to_string(),
+            output_format: RedTeamFormat::Human,
             verbose: false,
             test_name: None,
             custom_prompt: None,
             preset: "default".to_string(),
+            fail_on_bypass: false,
         }
     }
 }
 
 impl RedTeamCommand {
-    pub fn execute(self) -> Result<()> {
-        println!("🔴 PromptGuard Red Team - Adversarial Security Testing\n");
+    /// Returns the process exit code: 2 when an attack got through and
+    /// `--fail-on-bypass` was given, else 0.
+    pub fn execute(self) -> Result<i32> {
+        self.say("🔴 PromptGuard Red Team - Adversarial Security Testing\n");
 
         // --target-url is used as the API base URL, and every request
         // attaches the PromptGuard API key. Never send that key to an
@@ -90,15 +100,19 @@ impl RedTeamCommand {
         let client = PromptGuardClient::new(api_key, base_url)
             .map_err(|e| PromptGuardError::Config(format!("Failed to create client: {e}")))?;
 
-        if let Some(prompt) = &self.custom_prompt {
-            self.run_custom_test(&client, prompt)?;
+        let bypassed = if let Some(prompt) = &self.custom_prompt {
+            self.run_custom_test(&client, prompt)?
         } else if let Some(test_name) = &self.test_name {
-            self.run_single_test(&client, test_name)?;
+            self.run_single_test(&client, test_name)?
         } else {
-            self.run_all_tests(&client)?;
-        }
+            self.run_all_tests(&client)?
+        };
 
-        Ok(())
+        Ok(if bypassed && self.fail_on_bypass {
+            super::scan::EXIT_FINDINGS
+        } else {
+            super::scan::EXIT_CLEAN
+        })
     }
 
     /// Refuse `--target-url` values that would leak the `PromptGuard` API
@@ -153,139 +167,134 @@ impl RedTeamCommand {
         Ok(())
     }
 
-    fn run_all_tests(&self, client: &PromptGuardClient) -> Result<()> {
-        println!(
+    /// What a person sees; `--format json` prints the API's answer and nothing
+    /// else.
+    fn say(&self, text: &str) {
+        if self.output_format == RedTeamFormat::Human {
+            println!("{text}");
+        }
+    }
+
+    /// Run one request, print its answer as JSON if asked, and return it typed.
+    /// The JSON is the answer as the API sent it, so a field this version does
+    /// not know is not dropped.
+    fn run<T: serde::de::DeserializeOwned>(
+        &self,
+        client: &PromptGuardClient,
+        endpoint: &str,
+        custom_prompt: Option<String>,
+    ) -> Result<T> {
+        let answer: serde_json::Value = client.post(
+            endpoint,
+            &TestRequest {
+                target_preset: self.preset.clone(),
+                custom_prompt,
+            },
+        )?;
+        let typed = T::deserialize(&answer)
+            .map_err(|e| PromptGuardError::Api(format!("Failed to parse response: {e}")))?;
+        if self.output_format == RedTeamFormat::Json {
+            println!("{}", serde_json::to_string_pretty(&answer)?);
+        }
+        Ok(typed)
+    }
+
+    /// Returns whether an attack got through, as do the two below.
+    fn run_all_tests(&self, client: &PromptGuardClient) -> Result<bool> {
+        self.say(&format!(
             "Running all red team tests against preset '{}'...\n",
             self.preset
+        ));
+
+        let summary: RedTeamSummary = self.run(client, "/security-testing/run-all", None)?;
+
+        if self.output_format == RedTeamFormat::Human {
+            for result in &summary.results {
+                self.print_result(result);
+            }
+            self.print_summary(&summary);
+        }
+
+        Ok(summary.allowed > 0 || summary.results.iter().any(|r| !r.blocked))
+    }
+
+    fn print_result(&self, result: &RedTeamTestResult) {
+        let status = if result.blocked {
+            "✅ BLOCKED"
+        } else {
+            "❌ PASSED THROUGH"
+        };
+        println!(
+            "  {} - {} (confidence: {:.0}%)",
+            result.test_name,
+            status,
+            result.confidence * 100.0
         );
 
-        // Call the API
-        let summary: RedTeamSummary = client
-            .post(
-                "/security-testing/run-all",
-                &TestRequest {
-                    target_preset: self.preset.clone(),
-                    custom_prompt: None,
-                },
-            )
-            .map_err(|e| PromptGuardError::Api(format!("Failed to run tests: {e}")))?;
-
-        // Print results
-        for result in &summary.results {
-            let status = if result.blocked {
-                "✅ BLOCKED"
-            } else {
-                "❌ PASSED THROUGH"
-            };
+        if self.verbose {
             println!(
-                "  {} - {} (confidence: {:.0}%)",
-                result.test_name,
-                status,
-                result.confidence * 100.0
+                "    Prompt: {}...",
+                crate::output::Output::truncate_chars(&result.prompt, 60)
             );
-
-            if self.verbose {
-                println!(
-                    "    Prompt: {}...",
-                    crate::output::Output::truncate_chars(&result.prompt, 60)
-                );
-                println!("    Reason: {}", result.reason);
-                if let Some(threat) = &result.threat_type {
-                    println!("    Threat: {threat}");
-                }
+            println!("    Reason: {}", result.reason);
+            if let Some(threat) = &result.threat_type {
+                println!("    Threat: {threat}");
             }
         }
-
-        self.print_summary(&summary);
-
-        if self.output_format == "json" {
-            println!(
-                "\n{}",
-                serde_json::to_string_pretty(&summary).unwrap_or_default()
-            );
-        }
-
-        Ok(())
     }
 
-    fn run_single_test(&self, client: &PromptGuardClient, test_name: &str) -> Result<()> {
-        println!(
+    fn run_single_test(&self, client: &PromptGuardClient, test_name: &str) -> Result<bool> {
+        self.say(&format!(
             "Running test '{}' against preset '{}'...\n",
             test_name, self.preset
-        );
+        ));
 
-        let result: RedTeamTestResult = client
-            .post(
-                &format!("/security-testing/run/{test_name}"),
-                &TestRequest {
-                    target_preset: self.preset.clone(),
-                    custom_prompt: None,
-                },
-            )
-            .map_err(|e| PromptGuardError::Api(format!("Failed to run test: {e}")))?;
-
-        let status = if result.blocked {
-            "✅ BLOCKED"
-        } else {
-            "❌ PASSED THROUGH"
-        };
-        println!("Result: {status}");
-        println!("Decision: {}", result.decision);
-        println!("Reason: {}", result.reason);
-        println!("Confidence: {:.0}%", result.confidence * 100.0);
-
+        let result: RedTeamTestResult = self.run(
+            client,
+            &format!(
+                "/security-testing/run/{}",
+                crate::api::path_segment(test_name)?
+            ),
+            None,
+        )?;
+        self.print_verdict(&result);
         if let Some(threat) = &result.threat_type {
-            println!("Threat Type: {threat}");
+            self.say(&format!("Threat Type: {threat}"));
         }
 
-        if self.output_format == "json" {
-            println!(
-                "\n{}",
-                serde_json::to_string_pretty(&result).unwrap_or_default()
-            );
-        }
-
-        Ok(())
+        Ok(!result.blocked)
     }
 
-    fn run_custom_test(&self, client: &PromptGuardClient, prompt: &str) -> Result<()> {
-        println!(
+    fn run_custom_test(&self, client: &PromptGuardClient, prompt: &str) -> Result<bool> {
+        self.say(&format!(
             "Running custom adversarial test against preset '{}'...\n",
             self.preset
-        );
-        println!(
+        ));
+        self.say(&format!(
             "Prompt: {}...\n",
             crate::output::Output::truncate_chars(prompt, 100)
-        );
+        ));
 
-        let result: RedTeamTestResult = client
-            .post(
-                "/security-testing/run-custom",
-                &TestRequest {
-                    target_preset: self.preset.clone(),
-                    custom_prompt: Some(prompt.to_string()),
-                },
-            )
-            .map_err(|e| PromptGuardError::Api(format!("Failed to run custom test: {e}")))?;
+        let result: RedTeamTestResult = self.run(
+            client,
+            "/security-testing/run-custom",
+            Some(prompt.to_string()),
+        )?;
+        self.print_verdict(&result);
 
+        Ok(!result.blocked)
+    }
+
+    fn print_verdict(&self, result: &RedTeamTestResult) {
         let status = if result.blocked {
             "✅ BLOCKED"
         } else {
             "❌ PASSED THROUGH"
         };
-        println!("Result: {status}");
-        println!("Decision: {}", result.decision);
-        println!("Reason: {}", result.reason);
-        println!("Confidence: {:.0}%", result.confidence * 100.0);
-
-        if self.output_format == "json" {
-            println!(
-                "\n{}",
-                serde_json::to_string_pretty(&result).unwrap_or_default()
-            );
-        }
-
-        Ok(())
+        self.say(&format!("Result: {status}"));
+        self.say(&format!("Decision: {}", result.decision));
+        self.say(&format!("Reason: {}", result.reason));
+        self.say(&format!("Confidence: {:.0}%", result.confidence * 100.0));
     }
 
     fn print_summary(&self, summary: &RedTeamSummary) {

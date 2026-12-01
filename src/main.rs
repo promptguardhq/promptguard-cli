@@ -31,8 +31,8 @@ use commands::{
     ApplyCommand, ConfigCommand, DashboardCommand, DisableCommand, DoctorCommand, EnableCommand,
     FailMode, InitCommand, KeyAction, KeyCommand, LoginCommand, LogoutCommand, McpClient,
     McpCommand, McpInstallCommand, McpProxyCommand, PolicyAction, PolicyCommand, ProjectsAction,
-    ProjectsCommand, RedTeamCommand, RedactCommand, RevertCommand, ScanCommand, StatusCommand,
-    TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
+    ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand, RevertCommand, ScanCommand,
+    StatusCommand, TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
 };
 
 /// Grouped command reference + examples for the top-level `--help`.
@@ -378,6 +378,7 @@ Examples:
 Examples:
   promptguard redteam                             Run the default attack suite
   promptguard redteam --preset strict             Use the strict preset
+  promptguard redteam --format json --fail-on-bypass   Gate CI on the result
 ")]
     Redteam {
         /// PromptGuard API base URL to run the tests against. Must be
@@ -393,9 +394,9 @@ Examples:
         #[arg(long)]
         api_key: Option<String>,
 
-        /// Output format: human or json
-        #[arg(long, default_value = "human")]
-        format: String,
+        /// Output format
+        #[arg(long, value_enum, ignore_case = true, default_value_t = RedTeamFormat::Human)]
+        format: RedTeamFormat,
 
         // NOTE: detailed per-test output comes from the GLOBAL -v/--verbose
         // flag. A subcommand-local `verbose: bool` clashed with the global
@@ -412,6 +413,11 @@ Examples:
         /// Preset to use for testing (default, strict, permissive)
         #[arg(long, default_value = "default")]
         preset: String,
+
+        /// Exit 2 when an attack got through (default: exit 0 however the run
+        /// went)
+        #[arg(long)]
+        fail_on_bypass: bool,
     },
 
     /// Manage guardrail policies as YAML files (policy-as-code)
@@ -798,6 +804,7 @@ fn main() {
             test,
             prompt,
             preset,
+            fail_on_bypass,
         } => RedTeamCommand {
             target_url,
             api_key,
@@ -807,8 +814,10 @@ fn main() {
             test_name: test,
             custom_prompt: prompt,
             preset,
+            fail_on_bypass,
         }
-        .execute(),
+        .execute()
+        .map(exit_unless_zero),
 
         Commands::Policy {
             action,
@@ -941,6 +950,13 @@ fn main() {
     }
 }
 
+/// Exit now with a command's own nonzero code. Errors exit in `main`.
+fn exit_unless_zero(code: i32) {
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
 /// An error for a person, on stderr: the message, then the API's docs link,
 /// request id and wait when it sent them. Control characters are dropped, so a
 /// server's message cannot drive the terminal.
@@ -981,7 +997,7 @@ fn command_requested_json(command: &Commands) -> bool {
         | Commands::Key {
             action: Some(KeySubcommand::Show { json, .. }),
         } => *json,
-        Commands::Redteam { format, .. } => format.eq_ignore_ascii_case("json"),
+        Commands::Redteam { format, .. } => *format == RedTeamFormat::Json,
         _ => false,
     }
 }

@@ -167,8 +167,15 @@ impl PolicyCommand {
         }
     }
 
+    fn endpoint(&self) -> Result<String> {
+        Ok(format!(
+            "/projects/{}/guardrails",
+            crate::api::path_segment(&self.project_id)?
+        ))
+    }
+
     fn fetch_current(&self, client: &PromptGuardClient) -> Result<serde_json::Value> {
-        let endpoint = format!("/projects/{}/guardrails", self.project_id);
+        let endpoint = self.endpoint()?;
         let resp: GuardrailsResponse = client.get(&endpoint)?;
         Ok(resp.guardrails)
     }
@@ -254,7 +261,7 @@ impl PolicyCommand {
             return Ok(());
         }
 
-        let endpoint = format!("/projects/{}/guardrails", self.project_id);
+        let endpoint = self.endpoint()?;
         let _: serde_json::Value = client.put(
             &endpoint,
             &GuardrailsUpdateRequest {
