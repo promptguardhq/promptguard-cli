@@ -27,3 +27,8 @@ This is why any command that sends the key to the resolved base URL must call
 `resolve_session`, never `resolve_api_key` and `resolve_base_url` separately:
 resolving them independently is exactly the bug this prevents, and it looks
 correct at the call site.
+
+The same rule holds after the first request: `PromptGuardClient` follows a
+redirect only on the host it was sent to, because `reqwest` forwards `X-API-Key`
+across hosts, and `promptguard api` builds its URL with
+`PromptGuardClient::resolve`, which refuses a path that leaves the base URL.

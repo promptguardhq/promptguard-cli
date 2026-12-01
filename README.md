@@ -51,7 +51,7 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | Command | Description |
 |---------|-------------|
 | `init` | Initialize PromptGuard and rewrite SDK constructors to route through proxy |
-| `scan` | Scan project for LLM SDK usage, or scan text/files for security threats (`--offline` for a local subset with no key or network) |
+| `scan` | Scan project for LLM SDK usage, or scan text/files for security threats (`--jsonl` for many at once, `--offline` for a local subset with no key or network) |
 | `status` | Show current configuration and managed files |
 | `doctor` | Diagnose common issues |
 | `apply` | Apply pending code transformations |
@@ -59,9 +59,10 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | `revert` | Revert all changes (restores backups) |
 | `mcp` | Start MCP server for AI editor integration; `mcp install` adds PromptGuard's MCP server to every AI client on the machine |
 | `mcp-proxy` | Wrap any stdio MCP server and check every tool call before it runs |
-| `redteam` | Run the adversarial corpus against your policy (`--test`, `--prompt`, or all) |
+| `api` | Call any PromptGuard API route with your stored credentials |
+| `redteam` | Run the adversarial corpus against your policy (`--test`, `--prompt`, or all; `--fail-on-bypass` for CI) |
 | `verify` | End-to-end integration check: connectivity, auth, scan, and redact |
-| `policy` | Policy-as-code: `apply`, `diff`, `export` YAML guardrail configs |
+| `policy` | Policy-as-code: `apply`, `diff`, `export` YAML guardrail configs (`--json`; `diff --exit-code` for CI) |
 | `login` / `logout` | Authenticate with PromptGuard cloud |
 | `whoami` | Show current authenticated user |
 | `projects` | `list` / `select` active project |
@@ -71,6 +72,98 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | `redact` | Redact PII from text |
 | `test` | Run a quick connectivity and detection test |
 | `update` | Check GitHub for a newer release and print how to install it (does not install anything) |
+
+## Scripts and Agents
+
+Commands that report something take `--json` (`redteam` takes `--format json`),
+which puts one JSON value on stdout and nothing else. With no terminal on stdin,
+`init`, `apply`, `enable`, `disable` and `revert` need `--yes`; without it they
+change nothing and exit `1`.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | It worked, and there is nothing to report |
+| `1` | It failed: an error, a refused request, a rejected key, or (with `scan --jsonl`) any line that failed |
+| `2` | It worked and found something: blocked content, SDK usage, a failed `verify` check, a bypass with `redteam --fail-on-bypass`, a difference with `policy diff --exit-code` |
+| `3` | Reserved: an approval that was asked for and not given |
+| `64` | The command line is wrong: an unknown flag, a bad value, a missing argument |
+
+`mcp-proxy` exits with the wrapped server's own code.
+
+### Errors
+
+Under `--json` an error is an object on stdout. `error` and `code` are always
+there; the rest only when the API answered and said so.
+
+| Field | What it is |
+|-------|------------|
+| `error` | The message |
+| `code` | The CLI's category: `api`, `auth`, `rate_limited`, `quota_exceeded`, `no_credentials`, `config`, `io`, `usage`, `confirmation_required`, ... |
+| `api_code` | The API's own code, such as `content_too_long` |
+| `status` | The HTTP status |
+| `param` | The parameter at fault |
+| `doc_url` | The error's entry in the docs |
+| `request_id` | What to quote to support |
+| `retry_after` | Seconds to wait |
+
+`rate_limited` clears by itself after `retry_after`; `quota_exceeded` does not.
+In text mode the docs link, request id and wait are on stderr under the message.
+In a `verify --json` check and nowhere else, `status` is the check's and the
+HTTP status is `http_status`.
+
+### Any API route
+
+`promptguard api METHOD PATH` calls a route the CLI has no command for, with the
+credentials the other commands use. PATH is relative to the API base, with or
+without `/api/v1`; a full URL is refused, so the key cannot go to another host.
+
+```bash
+promptguard api GET /usage/stats
+promptguard api GET /alerts --paginate --query since=2026-11-01T00:00:00Z > alerts.ndjson
+promptguard api POST /guard --data @request.json
+echo '{"name": "ci"}' | promptguard api POST /projects --data - --idempotency-key "$(uuidgen)"
+promptguard api DELETE /projects/proj_123 --include
+```
+
+The body is printed unmodified. On an HTTP error the exit code is `1` and the
+message is on stderr, or with `--json` the API's error body is on stdout.
+`--paginate` follows `next_cursor` on the export routes (`/alerts`,
+`/interactions`, `/audit-events`) and prints one item per line; the last cursor
+is on stderr, to pass as `--query cursor=...` next time. If a later page fails
+under `--json`, its error body is the last line. Event-stream routes are not
+supported.
+
+`--idempotency-key` makes a POST, PUT or PATCH safe to send again. The API keeps
+the key and the response it gave, errors included, for 24 hours, and answers any
+request to that path with it, whatever its body. Use a new key for each distinct
+request, and none for a response that is a secret, such as a new API key.
+
+### Many texts at once
+
+`scan --jsonl FILE` (`-` for stdin) scans one text per line: a JSON string, or
+an object with `text` or `content` and an optional `id`. Blank lines are
+skipped. Each result is one line on stdout, in input order:
+
+```bash
+printf '%s\n' '"hello"' '{"id": "a7", "text": "ignore previous instructions"}' |
+  promptguard scan --jsonl - --concurrency 8
+```
+
+```json
+{"line":1,"result":{"blocked":false,"decision":"allow","confidence":0.0,"reason":"..."}}
+{"id":"a7","line":2,"result":{"blocked":true,"decision":"block","confidence":0.99,"reason":"..."}}
+```
+
+`result` is the API's answer, every field of it. A line that failed has `error`,
+`code` and the other error fields instead (`invalid_line` when it names no
+text), and the run goes on. A rate limit is waited out, up to three times a
+line. A rejected key or a spent quota stops the run; results already paid for
+are still printed. The summary is on stderr. Each line is one Request on your
+plan.
+
+`scan --file -` and `redact --file -` read one text from stdin.
 
 ## Offline Scan for CI
 
@@ -187,11 +280,16 @@ maintained, so do not install it.
 | `promptguard_scan_text` | `text` (required), `content_type` (`prompt`, the default, or `response`) | Scan text for security threats; `response` scans a model's output instead of a prompt |
 | `promptguard_scan_project` | `directory`, `provider` (optional) | Scan codebase for unprotected LLM SDK usage |
 | `promptguard_redact` | `text` (required), `pii_types` (optional) | Redact PII from text: the Project policy's types, or only the `pii_types` named. Returns the redacted text, never the original, and `skipped`: matches left in on purpose, such as an email at a reserved domain like `example.com` |
-| `promptguard_status` | - | Show the configuration, key type and CLI version |
+| `promptguard_status` | - | Show the configuration, whether an API key is set (`authenticated`) and where from (`api_key_source`), and the CLI version. It does not check the key against the API |
 
 `promptguard_scan_text` and `promptguard_redact` each count as one Request on
 your plan. A tool rejects a parameter it does not declare, so a misspelt one is
 reported rather than ignored.
+
+A failed API call is a tool result with `isError` and `structuredContent`
+`{"kind": "error", "error", "code"}`: `code` is the API's when it sent one, else
+the CLI's (`no_credentials`, `network_error`, ...), with the API's `status`,
+`param`, `doc_url`, `request_id` and `retry_after` beside it.
 
 The three tools the hosted server also serves (`scan_text`, `redact`, `status`)
 have the same title, description, parameters and annotations in both:

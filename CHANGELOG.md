@@ -13,6 +13,56 @@ survives three releases is a changelog nobody is maintaining.
 
 ## [Unreleased]
 
+### Added
+
+- **`promptguard api METHOD PATH`** calls any API route with your stored
+  credentials: `--query`, `--data` (JSON, `@file` or `-`), `--paginate`,
+  `--idempotency-key` and `--include`. PATH is relative to the API base and a
+  full URL is refused, so the key stays with the API.
+- **`scan --jsonl FILE`** scans one text per line, `--concurrency` at a time (4,
+  at most 16), and prints one NDJSON result per line in input order. It waits
+  out rate limits and stops on a rejected key or a spent quota.
+- **`scan --file -` and `redact --file -` read stdin.**
+- **JSON errors carry what the API said**: `api_code`, `status`, `param`,
+  `doc_url`, `request_id` and `retry_after`, beside the `error` and `code` they
+  always had. In text mode the docs link, request id and wait are on stderr.
+- **`policy diff`, `apply` and `export` take `--json`**, and `policy diff
+  --exit-code` exits `2` when there are differences.
+- **`redteam --fail-on-bypass`** exits `2` when an attack got through.
+- **`verify --json` lists each check** with its name, status and error.
+- **The local MCP server's `promptguard_status` reports `authenticated` and
+  `api_key_source`**, and a key in the environment counts without a
+  `.promptguard.json`.
+
+### Changed
+
+- **`init`, `apply`, `enable`, `disable` and `revert` need `--yes` when stdin is
+  not a terminal.** They took their prompt's default answer, which was yes:
+  `revert` in a script restored files and deleted the configuration unasked.
+  Without `--yes` they now change nothing and exit `1`.
+- **A usage error exits `64`, not `2`**, so a mistyped flag cannot be read as
+  findings, and is JSON when `--json` was given.
+- **A 429 that is a rate limit has the code `rate_limited`**;
+  `quota_exceeded` is now only a spent plan, spend cap or key cap.
+- **`scan --json` and `redact --json` print the API's answer itself**, every
+  field of it, and `redact --json -o FILE` prints it too.
+- **Every local MCP tool error from the API is structured** (`kind`, `error`,
+  `code` and the API's other fields): a rejected key, a rate limit and an
+  unreachable API were plain text.
+
+### Fixed
+
+- **`test` exits `1`** when the key is rejected or could not be checked, and
+  `init` exits `1` when it refuses a codebase without git. Both exited `0`.
+- **`redteam --format json` prints only JSON**, refuses an unknown format and
+  keeps the API's error code.
+
+### Security
+
+- **A redirect is followed only on the API's own host.** `X-API-Key` used to go
+  along to whatever host a redirect named. A red-team test name and a policy
+  project id are sent as one path segment, so neither can name another route.
+
 ## [2.6.0] - 2026-11-16
 
 ### Added
