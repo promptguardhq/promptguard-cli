@@ -24,8 +24,8 @@ when a codebase is cloned from someone else.
 _Avoid_: project config, local config, project-local config
 
 **Global credentials**:
-`~/.promptguard/credentials.json`. Holds the API key and which project is
-active. Never committed; owner-only permissions.
+`~/.promptguard/credentials.json`. Holds the CLI sign-ins or the pasted API key,
+and which project is active. Never committed; owner-only permissions.
 _Avoid_: global config, credentials file
 
 **Provider**:
@@ -60,6 +60,29 @@ _Avoid_: patch, fix, auto-fix, rewrite
 The copy of an original file, recorded by path in the repo config. Only
 recorded backups are ever restored; the tree is never globbed for `*.bak`,
 because that would clobber backups the developer made for their own reasons.
+
+### Signing in
+
+**CLI sign-in**:
+What `promptguard login` holds: a credential for one User in one Organization
+and Project, approved in the dashboard. It scans and reads, can never make an
+API key, and ends with its User's dashboard sessions. The term is the
+platform's (its `backend/api/CONTEXT.md`).
+_Avoid_: session, login token, CLI key
+
+**Pasted key**:
+An API key stored with `promptguard login --api-key`. It is not the CLI's to
+end: `logout` forgets it and leaves it valid.
+
+**Approval**:
+A User's answer, on the dashboard page the CLI opens, to one key or sign-in it
+asked for. Collected on a loopback port, or with a code carried by hand
+(`--no-browser`, `--code`).
+_Avoid_: device flow (the CLI has none), confirmation
+
+**Destination**:
+Where a new key's secret goes, chosen before it is asked for: a new file, an
+env file, a command's stdin, or stdout when that was asked for by name.
 
 ### Interception
 

@@ -15,7 +15,7 @@ pub enum KeyAction {
     Show { full: bool, json: bool },
     /// Update the stored key (prompts for a new one).
     Update,
-    /// Print rotation instructions (rotation is performed in the dashboard).
+    /// Print rotation instructions.
     Rotate,
 }
 
@@ -98,18 +98,19 @@ impl KeyCommand {
     }
 
     fn rotate() -> Result<()> {
-        // Rotation issues a fresh key server-side; there is no key-issuing API
-        // from the CLI, so print instructions (mirrors the old menu option 3).
+        // Rotation is a new key and the old one gone, so print both commands.
         let (_config_manager, _config, _env_path) = Self::load()?;
 
         Output::header("API Key Management");
-        Output::info("Key rotation requires API access.");
-        println!("\nTo rotate your API key:");
-        println!("  1. Visit: https://app.promptguard.co/dashboard/api-keys");
-        println!("  2. Generate a new key");
-        println!("  3. Run: promptguard key update");
-
+        Self::print_rotation();
         Ok(())
+    }
+
+    fn print_rotation() {
+        println!("\nTo rotate your API key:");
+        println!("  1. promptguard key create --name <name> --env-file .env");
+        println!("  2. Deploy, and check the new key is in use");
+        println!("  3. promptguard key delete <old key's prefix>");
     }
 
     /// Interactive numbered menu, kept ONLY as the bare-`key` fallback for
@@ -150,12 +151,7 @@ impl KeyCommand {
                 Ok(())
             },
             "3" => {
-                // Rotate key - requires dashboard access
-                Output::info("Key rotation requires API access.");
-                println!("\nTo rotate your API key:");
-                println!("  1. Visit: https://app.promptguard.co/dashboard/api-keys");
-                println!("  2. Generate a new key");
-                println!("  3. Run: promptguard key update");
+                Self::print_rotation();
                 Ok(())
             },
             _ => {

@@ -36,7 +36,7 @@ from this repository because the crate is not published to crates.io.
 ## Quick Start
 
 ```bash
-promptguard login                                  # Authenticate (works anywhere)
+promptguard login                                  # Sign in through your browser
 promptguard scan --text "ignore previous instructions"  # Instant threat scan
 promptguard scan --offline --file prompt.txt       # Local subset, no key or network (CI)
 promptguard init --api-key pg_live_xxx             # Integrate a project
@@ -63,11 +63,12 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | `redteam` | Run the adversarial corpus against your policy (`--test`, `--prompt`, or all; `--fail-on-bypass` for CI) |
 | `verify` | End-to-end integration check: connectivity, auth, scan, and redact |
 | `policy` | Policy-as-code: `apply`, `diff`, `export` YAML guardrail configs (`--json`; `diff --exit-code` for CI) |
-| `login` / `logout` | Authenticate with PromptGuard cloud |
+| `login` / `logout` | Sign in through your browser (or store a key with `--api-key`); sign out |
+| `org` | Switch between the organizations you are signed in to |
 | `whoami` | Show current authenticated user |
 | `projects` | `list` / `select` active project |
 | `config` | View the project configuration (read-only; re-run `init` or edit `.promptguard.json` to change it) |
-| `key` | Manage API keys |
+| `key` | Create, list and delete API keys; show or update the one in use |
 | `dashboard` | Open the PromptGuard dashboard in browser |
 | `redact` | Redact PII from text |
 | `test` | Run a quick connectivity and detection test |
@@ -87,7 +88,8 @@ change nothing and exit `1`.
 | `0` | It worked, and there is nothing to report |
 | `1` | It failed: an error, a refused request, a rejected key, or (with `scan --jsonl`) any line that failed |
 | `2` | It worked and found something: blocked content, SDK usage, a failed `verify` check, a bypass with `redteam --fail-on-bypass`, a difference with `policy diff --exit-code` |
-| `3` | Reserved: an approval that was asked for and not given |
+| `3` | An approval was asked for and not given |
+| `4` | An approval is waiting: open the link, approve, then run the command again with `--code` |
 | `64` | The command line is wrong: an unknown flag, a bad value, a missing argument |
 
 `mcp-proxy` exits with the wrapped server's own code.

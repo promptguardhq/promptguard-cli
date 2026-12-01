@@ -240,14 +240,72 @@ pub struct PromptGuardClient {
     api_key: String,
 }
 
+/// The CLI's HTTP client: bounded connects and requests.
+fn http_client() -> Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .redirect(redirect_policy())
+        .build()
+        .map_err(|e| PromptGuardError::Api(format!("Failed to build HTTP client: {e}")))
+}
+
+/// GET a route served at the host root that takes no API key.
+pub fn get_public<T: serde::de::DeserializeOwned>(base_url: &str, path: &str) -> Result<T> {
+    let url = format!("{}{path}", api_root(base_url));
+    public_answer(http_client()?.get(&url))
+}
+
+/// POST to a route served at the host root that takes no API key. Never
+/// retried: an approval code is spent by the first attempt to arrive.
+pub fn post_public<T: serde::de::DeserializeOwned>(
+    base_url: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<T> {
+    let url = format!("{}{path}", api_root(base_url));
+    public_answer(http_client()?.post(&url).json(body))
+}
+
+fn public_answer<T: serde::de::DeserializeOwned>(
+    request: reqwest::blocking::RequestBuilder,
+) -> Result<T> {
+    let response = request
+        .header(
+            "User-Agent",
+            format!("promptguard-cli/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .map_err(|e| PromptGuardError::Api(format!("Request failed: {e}")))?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let text = response
+        .text()
+        .map_err(|e| PromptGuardError::Api(format!("Reading the response failed: {e}")))?;
+    if status.is_success() {
+        return serde_json::from_str(&text)
+            .map_err(|e| PromptGuardError::Api(format!("Failed to parse response: {e}")));
+    }
+    // An answer the route itself did not give (a 404, a load balancer's 502)
+    // reads as no answer: the caller may ask again.
+    let enveloped = serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|body| body.pointer("/error/code").is_some());
+    if status == reqwest::StatusCode::NOT_FOUND || !enveloped {
+        return Err(PromptGuardError::Api(format!("API error ({status})")));
+    }
+    Err(match parse_refusal(status, &headers, &text) {
+        // No key was sent, so a 401 or 403 is not about one.
+        PromptGuardError::Auth(AuthFailure {
+            refusal: Some(refusal),
+            ..
+        }) => PromptGuardError::ApiRefused(refusal),
+        refused => refused,
+    })
+}
+
 impl PromptGuardClient {
     pub fn new(api_key: String, base_url: Option<String>) -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .redirect(redirect_policy())
-            .build()
-            .map_err(|e| PromptGuardError::Api(format!("Failed to build HTTP client: {e}")))?;
+        let client = http_client()?;
 
         let base_url = base_url.unwrap_or_else(|| "https://api.promptguard.co/api/v1".to_string());
 
@@ -588,6 +646,35 @@ impl PromptGuardClient {
                     .map_err(|e| PromptGuardError::Api(format!("Failed to serialize body: {e}")))?,
             ),
         )
+    }
+
+    /// Whether the server refuses this key itself (401), as it does one that
+    /// is disabled or deleted. A 403 is a key that works and may not ask.
+    pub fn rejects_this_key(&self) -> bool {
+        matches!(
+            self.send_raw(
+                &reqwest::Method::GET,
+                "/api-keys/self",
+                None,
+                Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            ),
+            RawResponse::Answered { status: 401, .. }
+        )
+    }
+
+    /// DELETE, whose success has no body.
+    pub fn delete(&self, endpoint: &str) -> Result<()> {
+        let answer = self.exchange(
+            &reqwest::Method::DELETE,
+            &self.resolve(endpoint, &[])?,
+            None,
+            None,
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+        )?;
+        if answer.status.is_success() {
+            return Ok(());
+        }
+        Err(answer.refusal())
     }
 
     pub fn put<T: serde::de::DeserializeOwned, B: serde::Serialize>(

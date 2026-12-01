@@ -10,6 +10,7 @@
 
 mod analyzer;
 mod api;
+mod approval;
 mod auth;
 mod backup;
 mod commands;
@@ -28,9 +29,10 @@ mod types;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    ApiCommand, ApplyCommand, ConfigCommand, DashboardCommand, DisableCommand, DoctorCommand,
-    EnableCommand, FailMode, InitCommand, KeyAction, KeyCommand, LoginCommand, LogoutCommand,
-    McpClient, McpCommand, McpInstallCommand, McpProxyCommand, PolicyAction, PolicyCommand,
+    ApiCommand, ApplyCommand, ConfigCommand, DashboardCommand, Destination, DisableCommand,
+    DoctorCommand, EnableCommand, FailMode, InitCommand, KeyAction, KeyCommand, KeyCreateCommand,
+    KeyDeleteCommand, KeyListCommand, LoginCommand, LogoutCommand, McpClient, McpCommand,
+    McpInstallCommand, McpProxyCommand, OrgAction, OrgCommand, PolicyAction, PolicyCommand,
     ProjectsAction, ProjectsCommand, RedTeamCommand, RedTeamFormat, RedactCommand, RevertCommand,
     ScanCommand, StatusCommand, TestCommand, UpdateCommand, VerifyCommand, WhoamiCommand,
 };
@@ -55,10 +57,11 @@ Commands:
     revert     Completely remove PromptGuard from this project
 
   Auth
-    login      Authenticate and store credentials globally
-    logout     Remove stored credentials
-    whoami     Show current authentication status
-    key        Manage API keys
+    login      Sign in through your browser
+    logout     Sign out and remove stored credentials
+    whoami     Show who you are and where you act
+    org        Switch between organizations you are signed in to
+    key        Create, list, delete and show API keys
     projects   Manage PromptGuard projects
 
   Inspect
@@ -323,12 +326,15 @@ Examples:
 
     /// Manage API keys
     ///
-    /// View, update, or rotate your PromptGuard API key.
-    /// Keys use the pg_live_* prefix.
+    /// Create, list and delete API keys, or view and update the one this
+    /// project uses. Keys use the pg_live_* prefix.
     ///
     /// Run without a subcommand for an interactive menu.
     #[command(after_help = "\
 Examples:
+  promptguard key create --name batch --expires 1h --scope scan:write --out batch.key
+  promptguard key list --json        Keys in the organization you act in
+  promptguard key delete batch       Delete one
   promptguard key show               Show the current key (masked)
   promptguard key show --full        Reveal the full key
   promptguard key show --json        Machine-readable key info
@@ -545,14 +551,28 @@ Examples:
         command: Vec<String>,
     },
 
-    /// Authenticate with PromptGuard and store credentials globally
+    /// Sign in to PromptGuard through your browser
     ///
-    /// Saves your API key to ~/.promptguard/credentials.json so all
-    /// commands and projects can use it without per-project setup.
+    /// Opens a page where you choose the organization and project and approve.
+    /// What this machine then holds can scan and read there, cannot create API
+    /// keys, lasts as long as a dashboard session, and ends when you sign out
+    /// everywhere. It works for every way of signing in, SSO included.
+    ///
+    /// With --api-key, stores an API key you already have instead.
+    #[command(after_help = "\
+Exit codes: 0 = signed in, 1 = error, 3 = not approved (denied or timed out),
+4 = waiting for approval (--no-browser with no terminal; finish with --code).
+
+Examples:
+  promptguard login
+  promptguard login --org Acme --scope policies:write
+  promptguard login --no-browser               Approve on another machine
+  echo \"$CODE\" | promptguard login --code -    Finish a --no-browser sign-in
+  echo \"$KEY\" | promptguard login --api-key -  Store a key instead")]
     Login {
-        /// API key to authenticate with (or enter interactively).
-        /// Use '-' to read the key from stdin, passing it as an argument
-        /// exposes it in shell history and process listings.
+        /// Store this API key instead of signing in. Use '-' to read it from
+        /// stdin, passing it as an argument exposes it in shell history and
+        /// process listings.
         #[arg(long)]
         api_key: Option<String>,
 
@@ -560,14 +580,31 @@ Examples:
         #[arg(long)]
         base_url: Option<String>,
 
+        /// Ask for this scope too, such as policies:write (repeatable)
+        #[arg(long = "scope", conflicts_with = "api_key")]
+        scopes: Vec<String>,
+
+        /// Organization to preselect, by name or id
+        #[arg(long, conflicts_with = "api_key")]
+        org: Option<String>,
+
+        /// Project to preselect, by name or id
+        #[arg(long, conflicts_with = "api_key")]
+        project: Option<String>,
+
+        #[command(flatten)]
+        approval: ApprovalArgs,
+
         /// Output results as JSON
         #[arg(long)]
         json: bool,
     },
 
-    /// Remove stored PromptGuard credentials
+    /// Sign out: end this machine's sign-ins and remove stored credentials
     ///
-    /// Deletes ~/.promptguard/credentials.json.
+    /// Ends every CLI sign-in on the server and deletes
+    /// ~/.promptguard/credentials.json. An API key stored with
+    /// 'login --api-key' is forgotten here and stays valid.
     Logout {
         /// Output results as JSON
         #[arg(long)]
@@ -581,6 +618,19 @@ Examples:
     Whoami {
         /// Output results as JSON
         #[arg(long)]
+        json: bool,
+    },
+
+    /// Switch between the organizations this machine is signed in to
+    ///
+    /// Each sign-in acts in the one organization and project you approved for
+    /// it. 'use' picks between them; 'promptguard login' adds one.
+    Org {
+        #[command(subcommand)]
+        action: OrgSubcommand,
+
+        /// Output results as JSON
+        #[arg(long, global = true)]
         json: bool,
     },
 
@@ -665,9 +715,154 @@ Examples:
     },
 }
 
+/// How to collect an approval from the dashboard.
+#[derive(clap::Args)]
+struct ApprovalArgs {
+    /// Do not open a browser here: print a link to open on any machine, and
+    /// take the code it shows
+    #[arg(long, conflicts_with = "code")]
+    no_browser: bool,
+
+    /// Finish an earlier --no-browser run with the code it led to. Use '-' to
+    /// read it from stdin
+    #[arg(long)]
+    code: Option<String>,
+
+    /// Seconds to wait for the approval (at most 300)
+    #[arg(long, default_value_t = approval::MAX_WAIT_SECS)]
+    timeout: u64,
+}
+
+impl From<ApprovalArgs> for approval::Collect {
+    fn from(args: ApprovalArgs) -> Self {
+        Self {
+            no_browser: args.no_browser,
+            code: args.code,
+            timeout_secs: args.timeout,
+        }
+    }
+}
+
 #[allow(clippy::doc_markdown)]
 #[derive(Subcommand)]
+enum OrgSubcommand {
+    /// List the organizations this machine is signed in to
+    List,
+
+    /// Use one of them from now on
+    Use {
+        /// Organization name or id
+        organization: String,
+    },
+}
+
+// Parsed once and matched at once, so a wide variant costs nothing.
+#[allow(clippy::doc_markdown, clippy::large_enum_variant)]
+#[derive(Subcommand)]
 enum KeySubcommand {
+    /// Create an API key
+    ///
+    /// Opens a page where you choose the organization and project, check what
+    /// is asked for, and approve. If the key in use holds keys:write, creates
+    /// it directly instead, within that key's own scopes, expiry and cap.
+    ///
+    /// The key itself goes where you say and is not printed otherwise.
+    #[command(after_help = "\
+Exit codes: 0 = created, 1 = error, 3 = not approved (denied or timed out),
+4 = waiting for approval (--no-browser with no terminal; finish with --code and
+the same destination).
+
+Examples:
+  promptguard key create --name batch --expires 1h --scope scan:write --out batch.key
+  promptguard key create --name web --env-file .env
+  promptguard key create --name ci --expires 90d --scope keys:write --scope scan:write \\
+    -- gh secret set PROMPTGUARD_API_KEY")]
+    Create {
+        /// The key's name
+        #[arg(long)]
+        name: Option<String>,
+
+        /// Organization to preselect, by name or id
+        #[arg(long)]
+        org: Option<String>,
+
+        /// Project the key acts for, by name or id
+        #[arg(long)]
+        project: Option<String>,
+
+        /// A scope the key holds, such as scan:write (repeatable).
+        /// Default: scan:write and proxy:write
+        #[arg(long = "scope")]
+        scopes: Vec<String>,
+
+        /// When it stops working: 90m, 1h, 7d or never (default: 30d)
+        #[arg(long)]
+        expires: Option<String>,
+
+        /// Requests it may make each calendar month
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        monthly_cap: Option<u64>,
+
+        /// Write the key to a new file only you can read
+        #[arg(long)]
+        out: Option<String>,
+
+        /// Write the key into this env file
+        #[arg(long)]
+        env_file: Option<String>,
+
+        /// The variable to write it under, with --env-file
+        #[arg(long, default_value = "PROMPTGUARD_API_KEY")]
+        env_var: String,
+
+        /// Print the key on stdout
+        #[arg(long)]
+        print: bool,
+
+        /// Custom API base URL to ask for approval at
+        #[arg(long)]
+        base_url: Option<String>,
+
+        #[command(flatten)]
+        approval: ApprovalArgs,
+
+        /// Describe the key as JSON, without the key itself
+        #[arg(long, conflicts_with = "print")]
+        json: bool,
+
+        /// Send the key to this command's stdin, after `--`
+        #[arg(last = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+
+    /// List the API keys in the organization you act in
+    List {
+        /// Output results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Delete an API key
+    ///
+    /// Opens the key on the API Keys page for you to confirm. If the key in use
+    /// holds keys:write, deletes it directly instead.
+    Delete {
+        /// The key's id, prefix or name
+        key: String,
+
+        /// Delete without asking (with keys:write)
+        #[arg(short = 'y', long)]
+        yes: bool,
+
+        /// Seconds to wait for you to confirm in the browser (at most 300)
+        #[arg(long, default_value_t = approval::MAX_WAIT_SECS)]
+        timeout: u64,
+
+        /// Output results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Show the current API key
     Show {
         /// Reveal the full key instead of a masked version
@@ -829,13 +1024,58 @@ fn main() {
         Commands::Disable { yes } => DisableCommand { yes }.execute(),
         Commands::Enable { runtime, yes } => EnableCommand { runtime, yes }.execute(),
         Commands::Config { json } => ConfigCommand { json }.execute(),
-        Commands::Key { action } => {
-            let key_action = action.map(|a| match a {
-                KeySubcommand::Show { full, json } => KeyAction::Show { full, json },
-                KeySubcommand::Update => KeyAction::Update,
-                KeySubcommand::Rotate => KeyAction::Rotate,
-            });
-            KeyCommand::run(key_action)
+        Commands::Key { action } => match action {
+            None => KeyCommand::run(None),
+            Some(KeySubcommand::Show { full, json }) => {
+                KeyCommand::run(Some(KeyAction::Show { full, json }))
+            },
+            Some(KeySubcommand::Update) => KeyCommand::run(Some(KeyAction::Update)),
+            Some(KeySubcommand::Rotate) => KeyCommand::run(Some(KeyAction::Rotate)),
+            Some(KeySubcommand::List { json }) => KeyListCommand { json }.execute(),
+            Some(KeySubcommand::Delete {
+                key,
+                yes,
+                timeout,
+                json,
+            }) => KeyDeleteCommand {
+                key,
+                yes,
+                timeout_secs: timeout,
+                json,
+            }
+            .execute(),
+            Some(KeySubcommand::Create {
+                name,
+                org,
+                project,
+                scopes,
+                expires,
+                monthly_cap,
+                out,
+                env_file,
+                env_var,
+                print,
+                base_url,
+                approval,
+                json,
+                command,
+            }) => Destination::from_flags(out, env_file, env_var, print, command).and_then(
+                |destination| {
+                    KeyCreateCommand {
+                        name,
+                        organization: org,
+                        project,
+                        scopes,
+                        expires,
+                        monthly_cap,
+                        base_url,
+                        destination,
+                        collect: approval.into(),
+                        json,
+                    }
+                    .execute()
+                },
+            ),
         },
         Commands::Test => TestCommand::execute(),
         Commands::Verify { json } => VerifyCommand { json }.execute().map(|exit_code| {
@@ -967,10 +1207,18 @@ fn main() {
         Commands::Login {
             api_key,
             base_url,
+            scopes,
+            org,
+            project,
+            approval,
             json,
         } => LoginCommand {
             api_key,
             base_url,
+            scopes,
+            organization: org,
+            project,
+            collect: approval.into(),
             json,
         }
         .execute(),
@@ -978,6 +1226,15 @@ fn main() {
         Commands::Logout { json } => LogoutCommand { json }.execute(),
 
         Commands::Whoami { json } => WhoamiCommand { json }.execute(),
+
+        Commands::Org { action, json } => OrgCommand {
+            action: match action {
+                OrgSubcommand::List => OrgAction::List,
+                OrgSubcommand::Use { organization } => OrgAction::Use { organization },
+            },
+            json,
+        }
+        .execute(),
 
         Commands::Projects { action, json } => {
             let projects_action = match action {
@@ -1007,10 +1264,11 @@ fn main() {
             // --json modes emit a structured error on stdout so a piped
             // consumer (e.g. `... --json | jq`) always parses valid JSON and
             // can branch on `.code`. Still exits non-zero.
-            println!(
-                "{}",
-                serde_json::to_string(&e.to_json()).unwrap_or_default()
-            );
+            let mut object = e.to_json();
+            if let error::PromptGuardError::ApprovalPending(link) = &e {
+                object.insert("authorize_url".to_string(), link.clone().into());
+            }
+            println!("{}", serde_json::to_string(&object).unwrap_or_default());
         } else {
             // No "Error:" prefix: each categorized variant already carries its
             // own descriptive prefix (e.g. "Configuration error: …"), so the
@@ -1084,11 +1342,18 @@ fn command_requested_json(command: &Commands) -> bool {
         | Commands::Login { json, .. }
         | Commands::Logout { json, .. }
         | Commands::Whoami { json, .. }
+        | Commands::Org { json, .. }
         | Commands::Projects { json, .. }
         | Commands::Policy { json, .. }
         | Commands::Dashboard { json, .. }
         | Commands::Key {
-            action: Some(KeySubcommand::Show { json, .. }),
+            action:
+                Some(
+                    KeySubcommand::Show { json, .. }
+                    | KeySubcommand::Create { json, .. }
+                    | KeySubcommand::List { json }
+                    | KeySubcommand::Delete { json, .. },
+                ),
         } => *json,
         Commands::Api(command) => command.json,
         Commands::Redteam { format, .. } => *format == RedTeamFormat::Json,
@@ -1118,7 +1383,6 @@ fn print_welcome() {
         Output::info("You're not logged in yet");
         println!();
         println!("Run 'promptguard login' to get started.");
-        println!("  Get your API key at https://app.promptguard.co/dashboard/api-keys");
     }
 
     println!();

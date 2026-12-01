@@ -156,6 +156,18 @@ pub enum PromptGuardError {
     #[error("{0} needs a yes, and there is no terminal to ask. Re-run with --yes to confirm.")]
     ConfirmationRequired(String),
 
+    /// A key or sign-in was asked for and its User did not approve it: denied,
+    /// timed out, or no code. Exit code 3, so a script can tell "no" from broken.
+    #[error("Not approved: {0}")]
+    ApprovalNotGiven(String),
+
+    /// The approval link is out and nobody is at this terminal to wait
+    /// (`--no-browser`). Holds the link. Exit code 4.
+    #[error(
+        "Waiting for approval. Open the link, approve, then run the command again with --code"
+    )]
+    ApprovalPending(String),
+
     // Sentinel: the command has ALREADY rendered a fully-formatted, actionable
     // error to the user. The top-level handler exits non-zero WITHOUT printing
     // anything further, so the message is not shown twice. Its Display is never
@@ -190,16 +202,22 @@ impl PromptGuardError {
             Self::Auth(_) => "auth",
             Self::Usage(_) => "usage",
             Self::ConfirmationRequired(_) => "confirmation_required",
+            Self::ApprovalNotGiven(_) => "approval_not_given",
+            Self::ApprovalPending(_) => "approval_pending",
             Self::AlreadyReported => "already_reported",
             Self::Custom(_) => "error",
         }
     }
 
-    /// Process exit code for this error: 64 (sysexits' `EX_USAGE`) for a usage
-    /// error, else 1. Never 2, which is a command's findings.
+    /// The process exit code this error ends with. Documented, so stable: 1 is
+    /// an error, 3 an approval not given, 4 an approval still to be collected,
+    /// 64 (sysexits' `EX_USAGE`) a usage error. Never 2, which is a command's
+    /// own answer: `scan` and `verify` use it.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
+            Self::ApprovalNotGiven(_) => 3,
+            Self::ApprovalPending(_) => 4,
             Self::Usage(_) => 64,
             _ => 1,
         }

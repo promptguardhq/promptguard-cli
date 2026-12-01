@@ -35,6 +35,12 @@ impl Timestamp {
         Self(OffsetDateTime::now_utc())
     }
 
+    /// This instant `seconds` later, or the last one there is.
+    #[must_use]
+    pub fn plus_seconds(self, seconds: i64) -> Self {
+        Self(self.0.saturating_add(time::Duration::seconds(seconds)))
+    }
+
     /// Parse a timestamp in any offset, normalized to UTC.
     ///
     /// Accepts exactly what chrono 0.4's `DateTime<Utc>` deserializer did
