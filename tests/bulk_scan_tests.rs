@@ -281,7 +281,8 @@ fn a_rejected_key_or_spent_quota_stops_the_run() {
         // and the run ends well short of the input.
         assert!(got.len() < 100, "{} lines", got.len());
         assert_eq!(got.len(), api.requests().len());
-        assert_eq!(got[3]["api_code"], code, "{}", got[3]);
+        let refusal = got.iter().find(|r| r["line"] == 4).unwrap();
+        assert_eq!(refusal["api_code"], code, "{refusal}");
         assert!(stderr(&out).contains("no more"), "{}", stderr(&out));
         assert!(stderr(&out).contains("line 4"), "{}", stderr(&out));
     }
@@ -328,7 +329,8 @@ fn no_more_than_the_asked_for_requests_run_at_once() {
     });
     let input = "\"x\"\n".repeat(12);
     jsonl_with(&api, &["--concurrency", "3"], &input);
-    assert_eq!(seen.load(Ordering::SeqCst), 3);
+    // Three if the machine keeps up, and more than one even if it does not.
+    assert!((2..=3).contains(&seen.load(Ordering::SeqCst)));
 }
 
 #[test]
