@@ -1,6 +1,5 @@
-use crate::error::{PromptGuardError, QuotaExceededInfo, Result};
+use crate::error::{ApiRefusal, AuthFailure, PromptGuardError, Result};
 use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::Duration;
 
@@ -24,21 +23,101 @@ fn api_root(base_url: &str) -> &str {
     base.strip_suffix("/api/v1").unwrap_or(base)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ErrorResponse {
-    error: ErrorDetail,
+/// Read an error response: its status, headers and body, whichever of the
+/// API's shapes the body is in (the `{"error": {...}}` envelope, a refusal with
+/// its fields at the top level, the `FastAPI` `detail`) or none of them.
+fn parse_refusal(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> PromptGuardError {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let envelope = match parsed.get("error") {
+        Some(error) if error.is_object() => error,
+        _ => &parsed,
+    };
+    let text = |field: &str| {
+        envelope
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+
+    let api_code = text("code");
+    let error_type = text("type");
+    let detail = parsed.get("detail");
+    let message = text("message").or_else(|| detail?.as_str().map(str::to_string));
+    let refusal = ApiRefusal {
+        status: status.as_u16(),
+        param: text("param").or_else(|| {
+            envelope
+                .get("details")
+                .or(detail)
+                .and_then(|details| details.get(0)?.get("loc")?.as_array())
+                .and_then(|loc| param_path(loc))
+        }),
+        doc_url: text("doc_url"),
+        request_id: header("x-request-id")
+            .or_else(|| text("request_id"))
+            .or_else(|| text("error_id")),
+        // The header can also be an HTTP date, which the API never sends.
+        retry_after: header("retry-after")
+            .and_then(|v| v.trim().parse().ok())
+            .or_else(|| envelope.get("retry_after")?.as_u64()),
+        message: message.clone().unwrap_or_else(|| body.to_string()),
+        api_code,
+    };
+
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        let mut failure = AuthFailure::from(refusal);
+        if message.is_none() {
+            failure.message = format!("API rejected the credentials ({status})");
+        }
+        return PromptGuardError::Auth(failure);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let upgrade_url = text("upgrade_url");
+        let spent = upgrade_url.is_some()
+            || [error_type.as_deref(), refusal.api_code.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|s| {
+                    s.contains("quota")
+                        || s.contains("spending_limit")
+                        || s.contains("cap_exceeded")
+                });
+        let mut refusal = Box::new(refusal);
+        if !spent {
+            return PromptGuardError::RateLimited(refusal);
+        }
+        if let Some(url) = upgrade_url {
+            refusal.message = format!("{}\n\nUpgrade your plan: {url}", refusal.message);
+        }
+        return PromptGuardError::QuotaExceeded(refusal);
+    }
+    PromptGuardError::ApiRefused(Box::new(refusal))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ErrorDetail {
-    code: String,
-    message: String,
-    #[serde(rename = "type")]
-    error_type: Option<String>,
-    upgrade_url: Option<String>,
-    current_plan: Option<String>,
-    requests_used: Option<u64>,
-    requests_limit: Option<u64>,
+/// A validation error's `loc` as a dotted path, without the part of the
+/// request it is in: `["body", "messages", 0]` is `messages.0`.
+fn param_path(loc: &[serde_json::Value]) -> Option<String> {
+    let mut parts: Vec<String> = loc
+        .iter()
+        .map(|part| {
+            part.as_str()
+                .map_or_else(|| part.to_string(), str::to_string)
+        })
+        .collect();
+    if parts.len() > 1 && ["body", "query", "path", "header"].contains(&parts[0].as_str()) {
+        parts.remove(0);
+    }
+    (!parts.is_empty()).then(|| parts.join("."))
 }
 
 /// One request's outcome before any interpretation; see
@@ -218,57 +297,14 @@ impl PromptGuardClient {
                         continue;
                     }
 
-                    // Authentication failures are not retryable and must be
-                    // surfaced distinctly (so callers like `login` can tell an
-                    // invalid key apart from a network problem).
-                    let is_auth_error = status == reqwest::StatusCode::UNAUTHORIZED
-                        || status == reqwest::StatusCode::FORBIDDEN;
-
-                    // Non-retryable error or out of retries
-                    let error_text = response
+                    // Non-retryable error or out of retries. A 401/403 comes
+                    // back as `Auth`, so callers like `login` can tell a
+                    // rejected key apart from a network problem.
+                    let headers = response.headers().clone();
+                    let body = response
                         .text()
                         .unwrap_or_else(|_| "Unknown error".to_string());
-
-                    if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&error_text) {
-                        let detail = error_response.error;
-
-                        if is_auth_error {
-                            return Err(PromptGuardError::Auth(detail.message));
-                        }
-
-                        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                            let mut msg = detail.message.clone();
-                            if let Some(ref url) = detail.upgrade_url {
-                                msg = format!("{msg}\n\nUpgrade your plan: {url}");
-                            }
-                            return Err(PromptGuardError::QuotaExceeded(Box::new(
-                                QuotaExceededInfo {
-                                    message: msg,
-                                    code: detail.code,
-                                    current_plan: detail.current_plan,
-                                    requests_used: detail.requests_used,
-                                    requests_limit: detail.requests_limit,
-                                    upgrade_url: detail.upgrade_url,
-                                },
-                            )));
-                        }
-
-                        return Err(PromptGuardError::ApiRefused {
-                            status: status.to_string(),
-                            code: detail.code,
-                            message: detail.message,
-                        });
-                    }
-
-                    if is_auth_error {
-                        return Err(PromptGuardError::Auth(format!(
-                            "API rejected the credentials ({status})"
-                        )));
-                    }
-
-                    return Err(PromptGuardError::Api(format!(
-                        "API error ({status}): {error_text}"
-                    )));
+                    return Err(parse_refusal(status, &headers, &body));
                 },
                 Err(e) => {
                     let retryable = if idempotent {

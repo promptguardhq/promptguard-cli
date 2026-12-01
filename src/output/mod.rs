@@ -163,6 +163,14 @@ impl Output {
         }
     }
 
+    /// `s` without the control characters a terminal acts on, keeping line
+    /// breaks and tabs: for printing text a server wrote.
+    pub fn printable(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect()
+    }
+
     /// Ask a yes/no question and return the answer.
     ///
     /// Non-interactive safety: when stdin is not a TTY (piped, redirected, or

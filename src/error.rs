@@ -1,14 +1,91 @@
 use thiserror::Error;
 
-#[derive(Debug)]
-#[allow(dead_code)]
-pub struct QuotaExceededInfo {
+/// What the API said when it refused a request, kept as it said it so `--json`
+/// and the MCP server can hand it on. Every field but the message and status
+/// is optional: an error that never reached the API's own handlers (a load
+/// balancer's 502) carries none of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiRefusal {
+    pub status: u16,
     pub message: String,
-    pub code: String,
-    pub current_plan: Option<String>,
-    pub requests_used: Option<u64>,
-    pub requests_limit: Option<u64>,
-    pub upgrade_url: Option<String>,
+    /// The API's own `error.code`, e.g. `content_too_long`.
+    pub api_code: Option<String>,
+    /// The parameter at fault: `error.param`, or the first `details[].loc`.
+    pub param: Option<String>,
+    /// The error catalogue's entry for `api_code`.
+    pub doc_url: Option<String>,
+    /// `X-Request-ID`, or the body's `error_id`: what support asks for.
+    pub request_id: Option<String>,
+    /// Seconds to wait before retrying.
+    pub retry_after: Option<u64>,
+}
+
+impl ApiRefusal {
+    /// `422 Unprocessable Entity`, or the bare number for an unnamed status.
+    fn status_line(&self) -> String {
+        reqwest::StatusCode::from_u16(self.status)
+            .map_or_else(|_| self.status.to_string(), |s| s.to_string())
+    }
+
+    /// Add the fields the API sent to a JSON error object, omitting the rest.
+    pub fn add_to(&self, object: &mut serde_json::Map<String, serde_json::Value>) {
+        object.insert("status".to_string(), self.status.into());
+        for (name, value) in [
+            ("api_code", &self.api_code),
+            ("param", &self.param),
+            ("doc_url", &self.doc_url),
+            ("request_id", &self.request_id),
+        ] {
+            if let Some(value) = value {
+                object.insert(name.to_string(), value.clone().into());
+            }
+        }
+        if let Some(seconds) = self.retry_after {
+            object.insert("retry_after".to_string(), seconds.into());
+        }
+    }
+}
+
+/// Why authentication failed. Reads and serializes as its message, whether the
+/// CLI wrote it or the API did; `refusal` is what the API sent, when it
+/// answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthFailure {
+    pub message: String,
+    pub refusal: Option<Box<ApiRefusal>>,
+}
+
+impl std::fmt::Display for AuthFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl serde::Serialize for AuthFailure {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.message)
+    }
+}
+
+impl From<String> for AuthFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            refusal: None,
+        }
+    }
+}
+
+impl From<ApiRefusal> for AuthFailure {
+    fn from(refusal: ApiRefusal) -> Self {
+        Self {
+            message: refusal.message.clone(),
+            refusal: Some(Box::new(refusal)),
+        }
+    }
 }
 
 // NOTE ON MESSAGE STYLE: the top-level handler in `main` prints the raw
@@ -35,18 +112,18 @@ pub enum PromptGuardError {
     #[error("API error: {0}")]
     Api(String),
 
-    /// The API refused the request in its error envelope. It reads as the
-    /// `Api` error always did, and keeps the envelope's `code` for a caller
-    /// that hands the refusal on intact: the MCP server's tool errors.
-    #[error("API error: API error ({status}): {message}")]
-    ApiRefused {
-        status: String,
-        code: String,
-        message: String,
-    },
+    /// The API answered with an error.
+    #[error("API error: API error ({}): {}", .0.status_line(), .0.message)]
+    ApiRefused(Box<ApiRefusal>),
 
+    /// A 429 that clears by itself: a per-minute limit, not a spent quota.
     #[error("{}", .0.message)]
-    QuotaExceeded(Box<QuotaExceededInfo>),
+    RateLimited(Box<ApiRefusal>),
+
+    /// A 429 that waiting a minute does not clear: a spent plan, spend cap or
+    /// key cap.
+    #[error("{}", .0.message)]
+    QuotaExceeded(Box<ApiRefusal>),
 
     #[error("Not initialized. Run 'promptguard init' first")]
     NotInitialized,
@@ -62,7 +139,7 @@ pub enum PromptGuardError {
     InvalidApiKey,
 
     #[error("Authentication failed: {0}")]
-    Auth(String),
+    Auth(AuthFailure),
 
     // Sentinel: the command has ALREADY rendered a fully-formatted, actionable
     // error to the user. The top-level handler exits non-zero WITHOUT printing
@@ -80,7 +157,8 @@ impl PromptGuardError {
     ///
     /// Preserves the category distinction (io/config/api/…) that the
     /// human-facing `Display` may fold into free text, so scripts can branch
-    /// on `.code` regardless of the message wording.
+    /// on `.code` regardless of the message wording. It is a category of the
+    /// CLI's own; the API's code is `api_code` in [`Self::to_json`].
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -88,7 +166,8 @@ impl PromptGuardError {
             Self::Json(_) => "json",
             Self::Parse(_) => "parse",
             Self::Config(_) => "config",
-            Self::Api(_) | Self::ApiRefused { .. } => "api",
+            Self::Api(_) | Self::ApiRefused(_) => "api",
+            Self::RateLimited(_) => "rate_limited",
             Self::QuotaExceeded(_) => "quota_exceeded",
             Self::NotInitialized => "not_initialized",
             Self::NoCredentials => "no_credentials",
@@ -97,6 +176,32 @@ impl PromptGuardError {
             Self::AlreadyReported => "already_reported",
             Self::Custom(_) => "error",
         }
+    }
+
+    /// What the API sent, when the API is what refused.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&ApiRefusal> {
+        match self {
+            Self::ApiRefused(refusal)
+            | Self::RateLimited(refusal)
+            | Self::QuotaExceeded(refusal) => Some(refusal),
+            Self::Auth(failure) => failure.refusal.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The `--json` error object: `error` and `code` always, and beside them
+    /// whatever the API said (`api_code`, `status`, `param`, `doc_url`,
+    /// `request_id`, `retry_after`).
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut object = serde_json::Map::new();
+        object.insert("error".to_string(), self.to_string().into());
+        object.insert("code".to_string(), self.code().into());
+        if let Some(refusal) = self.refusal() {
+            refusal.add_to(&mut object);
+        }
+        object
     }
 }
 

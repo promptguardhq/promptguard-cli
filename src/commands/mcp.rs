@@ -700,11 +700,11 @@ fn pii_types(
 /// (`unknown_pii_type`) the same way against either server.
 fn tool_api_error(error: PromptGuardError) -> serde_json::Value {
     match error {
-        PromptGuardError::ApiRefused { code, message, .. } => {
+        PromptGuardError::ApiRefused(refusal) if refusal.api_code.is_some() => {
             let mut result = tool_ok(&serde_json::json!({
                 "kind": "error",
-                "error": message,
-                "code": code,
+                "error": refusal.message,
+                "code": refusal.api_code,
             }));
             result["isError"] = serde_json::Value::Bool(true);
             result

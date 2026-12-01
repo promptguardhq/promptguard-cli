@@ -292,7 +292,8 @@ impl McpProxyCommand {
             } => Err(PromptGuardError::Auth(
                 "PromptGuard rejected the API key, so mcp-proxy did not start the MCP server. \
                  Run `promptguard login` with a valid key, or set PROMPTGUARD_API_KEY."
-                    .to_string(),
+                    .to_string()
+                    .into(),
             )),
             RawResponse::Answered { status, .. } if (200..300).contains(&status) => Ok(()),
             RawResponse::Answered { status, .. } => {

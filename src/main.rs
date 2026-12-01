@@ -927,15 +927,38 @@ fn main() {
             // --json modes emit a structured error on stdout so a piped
             // consumer (e.g. `... --json | jq`) always parses valid JSON and
             // can branch on `.code`. Still exits non-zero.
-            let obj = serde_json::json!({ "error": e.to_string(), "code": e.code() });
-            println!("{}", serde_json::to_string(&obj).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string(&e.to_json()).unwrap_or_default()
+            );
         } else {
             // No "Error:" prefix: each categorized variant already carries its
             // own descriptive prefix (e.g. "Configuration error: …"), so the
             // old prefix produced doubled "Error: Configuration error: …".
-            eprintln!("{e}");
+            print_error(&e);
         }
         std::process::exit(1);
+    }
+}
+
+/// An error for a person, on stderr: the message, then the API's docs link,
+/// request id and wait when it sent them. Control characters are dropped, so a
+/// server's message cannot drive the terminal.
+fn print_error(error: &error::PromptGuardError) {
+    let mut lines = vec![error.to_string()];
+    if let Some(refusal) = error.refusal() {
+        if let Some(seconds) = refusal.retry_after {
+            lines.push(format!("Retry after: {seconds}s"));
+        }
+        if let Some(url) = &refusal.doc_url {
+            lines.push(format!("Docs: {url}"));
+        }
+        if let Some(id) = &refusal.request_id {
+            lines.push(format!("Request ID: {id}"));
+        }
+    }
+    for line in lines {
+        eprintln!("{}", output::Output::printable(&line));
     }
 }
 
