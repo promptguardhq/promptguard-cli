@@ -118,7 +118,6 @@ impl Granted {
 #[derive(Deserialize)]
 struct ServerConfig {
     dashboard_url: String,
-    minting_key_max_seconds: Option<u64>,
 }
 
 /// The server a sign-in talks to: the flag, the environment, the saved one or
@@ -233,38 +232,19 @@ fn redeem(base_url: &str, code: &str, verifier: &str) -> Result<GrantedKey> {
     )
 }
 
-/// How long a key that can make keys may last, as the server says it. A server
-/// that does not say cannot make one for a CLI.
-pub fn minting_key_limit(base_url: &str) -> Result<u64> {
-    let unsaid = || {
-        PromptGuardError::Config(format!(
-            "{base_url} does not say how long a key that can create keys may last, so this CLI \
-             will not make one there"
-        ))
-    };
-    match server_config(base_url) {
-        Ok(config) => config.minting_key_max_seconds.ok_or_else(unsaid),
-        Err(PromptGuardError::Config(_)) => Err(unsaid()),
-        Err(e) => Err(e),
-    }
-}
-
-fn server_config(base_url: &str) -> Result<ServerConfig> {
-    crate::api::get_public(base_url, "/public/cli/config").map_err(|e| match e {
-        PromptGuardError::Api(message) if message.contains("404") => {
-            PromptGuardError::Config(format!(
-                "{base_url} cannot sign a CLI in: it has no dashboard, or is older than \
-                 this CLI. Use 'promptguard login --api-key -' with a key from the dashboard."
-            ))
-        },
-        other => other,
-    })
-}
-
 /// Where the server says its dashboard is. Held to what a base URL is held to,
 /// since the User is about to sign in there.
 pub fn dashboard_url(base_url: &str) -> Result<String> {
-    let config = server_config(base_url)?;
+    let config: ServerConfig =
+        crate::api::get_public(base_url, "/public/cli/config").map_err(|e| match e {
+            PromptGuardError::Api(message) if message.contains("404") => {
+                PromptGuardError::Config(format!(
+                    "{base_url} cannot sign a CLI in: it has no dashboard, or is older than \
+                     this CLI. Use 'promptguard login --api-key -' with a key from the dashboard."
+                ))
+            },
+            other => other,
+        })?;
     crate::config::validate_proxy_url(&config.dashboard_url)?;
     Ok(config.dashboard_url.trim_end_matches('/').to_string())
 }
@@ -355,9 +335,7 @@ mod tests {
         let url = url::Url::parse(&link).ok();
         let query: std::collections::HashMap<_, _> = url
             .as_ref()
-            .map_or_else(std::collections::HashMap::new, |u| {
-                u.query_pairs().into_owned().collect()
-            });
+            .map_or_default(|u| u.query_pairs().into_owned().collect());
 
         assert!(link.starts_with("https://app.example.com/cli/authorize?"));
         assert_eq!(query["kind"], "key");

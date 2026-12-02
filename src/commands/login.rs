@@ -228,6 +228,6 @@ fn keep_pasted(api_key: String, base_url: Option<String>) -> Result<()> {
     creds.sign_ins = load_credentials()
         .ok()
         .flatten()
-        .map_or_else(Vec::new, |held| held.sign_ins);
+        .map_or_default(|held| held.sign_ins);
     save_credentials(&creds)
 }
