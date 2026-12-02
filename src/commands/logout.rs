@@ -14,8 +14,7 @@ impl LogoutCommand {
         let sign_ins = load_credentials()
             .ok()
             .flatten()
-            .map(|creds| creds.sign_ins)
-            .unwrap_or_default();
+            .map_or_default(|creds| creds.sign_ins);
         let not_ended: Vec<&SignIn> = sign_ins.iter().filter(|s| end(s).is_err()).collect();
         delete_credentials()?;
 

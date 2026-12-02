@@ -228,7 +228,6 @@ fn keep_pasted(api_key: String, base_url: Option<String>) -> Result<()> {
     creds.sign_ins = load_credentials()
         .ok()
         .flatten()
-        .map(|held| held.sign_ins)
-        .unwrap_or_default();
+        .map_or_default(|held| held.sign_ins);
     save_credentials(&creds)
 }

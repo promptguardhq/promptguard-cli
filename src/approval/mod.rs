@@ -335,8 +335,7 @@ mod tests {
         let url = url::Url::parse(&link).ok();
         let query: std::collections::HashMap<_, _> = url
             .as_ref()
-            .map(|u| u.query_pairs().into_owned().collect())
-            .unwrap_or_default();
+            .map_or_default(|u| u.query_pairs().into_owned().collect());
 
         assert!(link.starts_with("https://app.example.com/cli/authorize?"));
         assert_eq!(query["kind"], "key");
