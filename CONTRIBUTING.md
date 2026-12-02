@@ -88,7 +88,7 @@ tests/fixtures/
   anthropic-hello-world/    # Minimal Anthropic project (TS, JS, Python)
 ```
 
-Each fixture contains sample code, `package.json`/`requirements.txt`, and `.env` files used by integration tests to verify SDK detection and transformation.
+Each fixture contains sample code, `package.json` and `requirements.txt`; `tests/mcp_server_tests.rs` scans the OpenAI one.
 
 ## CI/CD
 

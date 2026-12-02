@@ -7,7 +7,6 @@ This fixture provides simple Anthropic Claude examples for testing the PromptGua
 - `hello.ts` - TypeScript Anthropic example
 - `hello.js` - JavaScript Anthropic example
 - `hello.py` - Python Anthropic example
-- `.env` - Test environment variables
 - `package.json` - Node.js dependencies
 - `requirements.txt` - Python dependencies
 
