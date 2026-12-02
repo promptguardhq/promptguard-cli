@@ -13,6 +13,8 @@ survives three releases is a changelog nobody is maintaining.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-02
+
 ### Added
 
 - **`promptguard key create`**: make an API key from the terminal, with its
