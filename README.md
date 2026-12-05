@@ -620,13 +620,17 @@ const openai = new OpenAI({
 ```typescript
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
-  baseURL: "https://api.promptguard.co/api/v1"
+  baseURL: "https://api.promptguard.co/api/v1",
+  defaultHeaders: { "X-API-Key": process.env.PROMPTGUARD_API_KEY }
 });
 ```
 
-`init` adds `baseURL` and leaves your provider key where it was. It also writes
-`PROMPTGUARD_API_KEY` to `.env`, creates `.promptguard.json`, and adds both files
-to `.gitignore`. Run `promptguard verify` afterwards to confirm the setup.
+`init` adds `baseURL` and the `X-API-Key` header, which is where the proxy reads
+your PromptGuard key, and leaves your provider key where it was. (An Anthropic
+client's key moves to the `Authorization` header, because the Anthropic SDK
+sends it in `X-Api-Key` too.) `init` also writes `PROMPTGUARD_API_KEY` to
+`.env`, creates `.promptguard.json`, and adds both files to `.gitignore`. Run
+`promptguard verify` afterwards to confirm the setup.
 
 ### Supported Providers
 
