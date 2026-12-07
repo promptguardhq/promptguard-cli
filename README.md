@@ -670,6 +670,7 @@ src/
 ├── lib.rs               # Public library interface
 ├── analyzer/            # Environment-variable usage analysis (EnvScanner)
 ├── api/                 # HTTP API client (Reqwest)
+├── approval/            # Key by dashboard approval: PKCE + loopback (platform ADR-0050)
 ├── auth/                # Global credentials (~/.promptguard/credentials.json)
 ├── backup/              # Backup/restore system
 ├── commands/            # CLI commands (init, scan, mcp, redteam, policy)
@@ -683,7 +684,8 @@ src/
 ├── shim/                # Runtime shim generation and injection
 ├── text.rs              # Line-ending-preserving text helpers
 ├── transformer/         # AST-based code transformation
-└── types.rs             # Shared types (Language, Provider, detected usage)
+├── types.rs             # Shared types (Language, Provider, detected usage)
+└── write_approval.rs    # Risky writes that wait for an approval (platform ADR-0051)
 ```
 
 ## Uninstallation
