@@ -7,7 +7,6 @@ This fixture provides simple OpenAI examples for testing the PromptGuard CLI.
 - `hello.ts` - TypeScript OpenAI example
 - `hello.js` - JavaScript OpenAI example
 - `hello.py` - Python OpenAI example
-- `.env` - Test environment variables
 - `package.json` - Node.js dependencies
 - `requirements.txt` - Python dependencies
 
