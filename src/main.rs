@@ -557,9 +557,10 @@ Examples:
     /// Sign in to PromptGuard through your browser
     ///
     /// Opens a page where you choose the organization and project and approve.
-    /// What this machine then holds can scan and read there, cannot create API
-    /// keys, lasts as long as a dashboard session, and ends when you sign out
-    /// everywhere. It works for every way of signing in, SSO included.
+    /// What this machine then holds can scan and read there, past decisions
+    /// included (never the scanned text), cannot create API keys, lasts as long
+    /// as a dashboard session, and ends when you sign out everywhere. It works
+    /// for every way of signing in, SSO included.
     ///
     /// With --api-key, stores an API key you already have instead.
     #[command(after_help = "\

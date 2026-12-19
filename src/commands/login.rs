@@ -4,15 +4,17 @@ use crate::auth::{load_credentials, save_credentials, GlobalCredentials, Place, 
 use crate::error::{PromptGuardError, Result};
 use crate::output::Output;
 
-/// What a CLI sign-in asks for: to scan, and to read what it works with. It
-/// can never make a key, whatever is asked (platform ADR-0050).
-const SIGN_IN_SCOPES: [&str; 6] = [
+/// What a CLI sign-in asks for: to scan, and to read what it works with,
+/// `project_events` being the decisions on its project's requests and never
+/// their text. It can never make a key, whatever is asked (platform ADR-0050).
+const SIGN_IN_SCOPES: [&str; 7] = [
     "scan:write",
     "red_team:write",
     "usage:read",
     "policies:read",
     "projects:read",
     "keys:read",
+    "project_events:read",
 ];
 
 pub struct LoginCommand {

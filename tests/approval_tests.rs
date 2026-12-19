@@ -414,6 +414,36 @@ fn login_keeps_what_was_approved_and_says_where_it_acts() {
     assert_eq!(mode(&cli.path(".promptguard/credentials.json")), 0o600);
 }
 
+/// The whole default, so a scope added to it or lost from it is a decision
+/// (platform ADR-0050 rule 6) and not a side effect.
+#[test]
+fn login_asks_to_scan_and_to_read_what_it_works_with() {
+    let api = Api::start();
+    let cli = Cli::new(&api);
+    for args in [
+        &["login"][..],
+        // Asked for by name, as an earlier sign-in is told to: the same request.
+        &["login", "--scope", "project_events:read"],
+    ] {
+        let (_, asked) = cli.run_and_answer(args, &[("code", "signin-1")]);
+        let mut scopes: Vec<_> = asked.query["scopes"].split(' ').collect();
+        scopes.sort_unstable();
+        assert_eq!(
+            scopes,
+            [
+                "keys:read",
+                "policies:read",
+                "project_events:read",
+                "projects:read",
+                "red_team:write",
+                "scan:write",
+                "usage:read",
+            ],
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn the_code_is_redeemed_with_the_verifier_of_the_challenge_shown() {
     let api = Api::start();

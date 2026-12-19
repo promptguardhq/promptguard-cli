@@ -13,6 +13,15 @@ survives three releases is a changelog nobody is maintaining.
 
 ## [Unreleased]
 
+### Changed
+
+- **`promptguard login` also asks for `project_events:read`**, so a new sign-in
+  can open the event its own scan made: `promptguard api GET /events/ID`, with
+  the `eventId` that `scan --json` prints. It reads the decision and the rules,
+  never the scanned text, and only in the project you approved. An agent using
+  the sign-in can read that project's past decisions too. A sign-in you already
+  have keeps the access you approved: run `promptguard login` again to add this.
+
 ## [3.0.0] - 2026-12-02
 
 ### Added

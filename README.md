@@ -124,6 +124,7 @@ without `/api/v1`; a full URL is refused, so the key cannot go to another host.
 
 ```bash
 promptguard api GET /usage/stats
+promptguard api GET /events/EVENT_ID   # the eventId that scan --json prints
 promptguard api GET /alerts --paginate --query since=2026-11-01T00:00:00Z > alerts.ndjson
 promptguard api POST /guard --data @request.json
 echo '{"name": "ci"}' | promptguard api POST /projects --data - --idempotency-key "$(uuidgen)"

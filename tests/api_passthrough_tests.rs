@@ -158,6 +158,33 @@ fn an_http_error_is_the_apis_body_in_json_mode_and_a_message_otherwise() {
     assert!(stderr(&out).contains("Request ID: r1"), "{}", stderr(&out));
 }
 
+/// A sign-in from before a scope was in the default is told which it lacks and
+/// the command that asks for it. The API writes that; nothing here may lose it.
+#[test]
+fn a_sign_in_without_the_scope_is_told_it_and_the_command() {
+    const COMMAND: &str = "`promptguard login --scope project_events:read`";
+    let message = format!(
+        "This endpoint needs the `project_events:read` scope, which this CLI sign-in does not \
+         hold. Run {COMMAND} to sign in again with it."
+    );
+    let body = json!({"error": {"message": message, "type": "insufficient_scope",
+        "code": "scope_denied", "required_scope": "project_events:read"}});
+    let api = MockApi::start(move |_| Reply::json(403, &body));
+    let path = "/events/5b0c7a52-6f0e-4d0e-9d43-0d1f6f1f7a11";
+
+    let out = run(&api, &["GET", path]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains(COMMAND), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+
+    let out = run(&api, &["GET", path, "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let error = &stdout_json(&out)["error"];
+    assert_eq!(error["required_scope"], "project_events:read");
+    assert!(error["message"].as_str().unwrap().contains(COMMAND));
+    assert_eq!(api.requests()[0].target, format!("/api/v1{path}"));
+}
+
 #[test]
 fn an_error_body_that_is_not_json_becomes_the_clis_json_error() {
     let api = MockApi::start(|_| Reply::raw(500, "<html>"));

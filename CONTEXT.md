@@ -65,9 +65,10 @@ because that would clobber backups the developer made for their own reasons.
 
 **CLI sign-in**:
 What `promptguard login` holds: a credential for one User in one Organization
-and Project, approved in the dashboard. It scans and reads, can never make an
-API key, and ends with its User's dashboard sessions. The term is the
-platform's (its `backend/api/CONTEXT.md`).
+and Project, approved in the dashboard. It scans and reads, the Project's past
+decisions included but never the scanned text, can never make an API key, and
+ends with its User's dashboard sessions. The term is the platform's (its
+`backend/api/CONTEXT.md`).
 _Avoid_: session, login token, CLI key
 
 **Pasted key**:
