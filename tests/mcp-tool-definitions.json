@@ -411,7 +411,7 @@
     {
       "name": "promptguard_get_fleet_status",
       "title": "Get Shadow AI fleet status",
-      "description": "Show your organization's Shadow AI fleet: whether Shadow AI is required, its mode and fail-closed setting, how many Devices are active or revoked, and for each Device its platform, agent version, coverage, proxy state and when it was last seen. Needs an organization admin. No enrollment tokens or keys. Read-only. Names and descriptions in the result are free text your organization recorded in PromptGuard.\nWhen to use: To find Devices that stopped reporting or run an old agent.",
+      "description": "Show your organization's Shadow AI fleet: how many Devices are active or revoked, and for each Device its platform, agent version, coverage, proxy state, whether it is locked, how many AI tools it checks of how many, any pause and when it was last seen. Null is unknown, not zero. Needs an organization admin. No enrollment tokens or keys. Read-only. Names and descriptions in the result are free text your organization recorded in PromptGuard.\nWhen to use: To find Devices that stopped reporting, run an old agent or check nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
