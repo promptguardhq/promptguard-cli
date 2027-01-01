@@ -6,6 +6,7 @@
 |------|---------|---------|
 | Rust | stable (latest) | [rustup.rs](https://rustup.rs/) |
 | cargo-audit | latest | `cargo install cargo-audit` |
+| cargo-deny | latest | `cargo install cargo-deny` |
 | cargo-watch | latest (optional) | `cargo install cargo-watch` |
 
 ## Quick Start
@@ -42,7 +43,7 @@ make format             # Format code with rustfmt
 make fmt-check          # Check formatting (CI uses this)
 make lint               # Run clippy with -D warnings (warnings are errors)
 make check              # Quick cargo check (faster than full build)
-make ci                 # Run everything CI runs: fmt-check + lint + test + build
+make ci                 # Run fmt-check + lint + test + build, and the MCP manifest copy check
 ```
 
 `make setup` enables the tracked `.githooks/pre-push`, which secret-scans the commits you push. To also run `make ci` before every push, opt in with `git config promptguard.pushGate true`; it is off by default because the full run takes minutes.
@@ -74,7 +75,7 @@ cargo test --test api_command_tests           # API command tests only
 | File | What it tests |
 |---|---|
 | `tests/runtime_shim_tests.rs` | OpenAI/Anthropic SDK interception and proxy shimming |
-| `tests/environment_scanner_tests.rs` | Detection of LLM SDKs, env files, and project structure |
+| `tests/environment_scanner_tests.rs` | `.env` file discovery and environment-variable usage in Python and TypeScript |
 | `tests/command_tests.rs` | CLI command parsing and execution |
 | `tests/api_command_tests.rs` | API subcommand behavior |
 
@@ -105,6 +106,10 @@ Reproduce CI locally:
 ```bash
 make ci                 # fmt-check + lint + test + build
 cargo audit             # Security audit (run separately)
+cargo deny check        # Advisories, licences, bans and sources (run separately)
+python3 scripts/check_no_github_secrets.py --check
+python3 scripts/check_agent_files.py --check
+python3 scripts/check_no_dashes.py --check
 ```
 
 ## Releasing
