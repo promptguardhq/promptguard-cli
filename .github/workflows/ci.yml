@@ -58,7 +58,7 @@ jobs:
         run: python3 scripts/check_agent_files.py --check && python3 scripts/check_no_dashes.py --check
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 release tag
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 release tag
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -67,7 +67,7 @@ jobs:
       # rustc version + Cargo.lock, prunes target/ to keep the cache
       # small, and is ~2x faster than hand-rolled actions/cache for
       # the three cargo dirs.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: quality
 
@@ -114,11 +114,11 @@ jobs:
       # is selected via the `toolchain` input (the @stable/@beta refs are
       # moving branches, not immutable tags).
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 release tag
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 release tag
         with:
           toolchain: ${{ matrix.rust }}
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: test-${{ matrix.os }}-${{ matrix.rust }}
 
