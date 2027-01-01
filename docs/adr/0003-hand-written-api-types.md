@@ -6,7 +6,7 @@ spec moves. **This repo does not, and that is a decision, not an oversight.**
 Recorded 2026-08-11 after checking the spec rather than guessing.
 
 The response structs live in `src/commands/*.rs` (`SecurityScanResponse`,
-`RedactResponse`, `GuardrailsResponse`, `LogsResponse`, `RedTeamTestResult`,
+`RedactResponse`, `GuardrailsResponse`, `RedTeamTestResult`,
 and `mcp-proxy`'s `ToolValidation`, `GuardAnswer` and `ManifestScan`) and
 stay hand-written, because generating them would cost machinery and return
 nothing:
@@ -18,13 +18,13 @@ nothing:
   StrEnum and never reach the published spec. A generator would emit
   `Option<String>`, which is what `SecurityScanResponse` already declares by
   hand. Same for `decision` and `reason`: bare strings.
-- **Part of the surface is not in the published spec at all.** `promptguard
-  redteam` calls `/internal/redteam/*`, which is internal-domain and appears
-  only in the full `openapi.json`: a spec that is `.mintignore`d and not served
-  publicly. `/health` is in neither spec. A sync would cover some endpoints and
+- **Part of the surface is not in the published spec at all.** Signing
+  in and approving a key call `/public/cli/config` and `/public/cli/redeem`,
+  which appear only in the full `openapi.json`: a spec that is `.mintignore`d
+  and not served publicly. A sync would cover some endpoints and
   silently skip others, which is worse than covering none: it reads as complete.
 - **The surface is small and slow.** Seven endpoints, and the structs pin the
-  serde renames (`threatType`, `eventId`, `processingTimeMs`, `piiFound`) that
+  serde renames (`threatType`, `piiFound`) that
   the wire format actually uses. Those renames are the part that breaks, and a
   generator would reproduce them from the same spec that already agrees.
 
