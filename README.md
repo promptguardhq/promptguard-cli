@@ -9,7 +9,7 @@
 ![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
-A single 8-10 MB binary (8.3 MB on macOS ARM64 as of v2.2.3). No runtime interpreter required. Real AST transformations. Under 10ms startup.
+A single 8-11 MB binary (8.6 MB on macOS ARM64 as of v3.0.0). No runtime interpreter required. Real AST transformations. Under 10ms startup.
 
 ## Installation
 
@@ -668,7 +668,7 @@ Global credentials are stored in `~/.promptguard/credentials.json`. Project-leve
 
 ```bash
 cargo build              # Debug build
-cargo build --release    # Optimized, stripped release binary (8-10 MB)
+cargo build --release    # Optimized, stripped release binary (8-11 MB)
 cargo test               # Run tests
 ```
 
