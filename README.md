@@ -60,6 +60,7 @@ promptguard mcp install                            # Add PromptGuard's MCP serve
 | `mcp` | Start MCP server for AI editor integration; `mcp install` adds PromptGuard's MCP server to every AI client on the machine |
 | `mcp-proxy` | Wrap any stdio MCP server and check every tool call before it runs |
 | `api` | Call any PromptGuard API route with your stored credentials |
+| `approvals` | `get` / `cancel` a change waiting for your approval |
 | `redteam` | Run the adversarial corpus against your policy (`--test`, `--prompt`, or all; `--fail-on-bypass` for CI) |
 | `verify` | End-to-end integration check: connectivity, auth, scan, and redact |
 | `policy` | Policy-as-code: `apply`, `diff`, `export` YAML guardrail configs (`--json`; `diff --exit-code` for CI) |
@@ -659,7 +660,7 @@ the call is found and never rewritten.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PROMPTGUARD_API_KEY` | - | API key (read by `init` and MCP tools) |
+| `PROMPTGUARD_API_KEY` | - | API key, for every command that calls the API; overrides the key in `.promptguard.json` and the one `login` stored |
 | `PROMPTGUARD_BASE_URL` | `https://api.promptguard.co/api/v1` | API base URL |
 
 Global credentials are stored in `~/.promptguard/credentials.json`. Project-level configuration is stored in `.promptguard.json` in the project root.
